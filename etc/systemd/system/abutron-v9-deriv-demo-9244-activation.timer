@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh V9 Deriv DEMO 9244 native activation ACK
+
+[Timer]
+OnCalendar=*-*-* *:*:03/10
+AccuracySec=2s
+Persistent=false
+Unit=abutron-v9-deriv-demo-9244-activation.service
+
+[Install]
+WantedBy=timers.target

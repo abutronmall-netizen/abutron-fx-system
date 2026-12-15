@@ -1,0 +1,15 @@
+[Unit]
+Description=ABUTRON V9 LIVE FP ****5274 runner (evaluate-only; execute needs David's gates)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/abutron-v9-live-5274-20261201
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B -m abutron.agent.production_fp_live --account 5274 --mode evaluate
+TimeoutStartSec=55
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-v9-live-fp-5274 /var/lib/apex-signup

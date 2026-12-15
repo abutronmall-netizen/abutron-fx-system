@@ -1,0 +1,11 @@
+[Unit]
+Description=ABUTRON V9 LIVE FP ****5274 runner timer (installed DISABLED)
+
+[Timer]
+OnActiveSec=10
+OnUnitInactiveSec=1min
+AccuracySec=2s
+Unit=abutron-v9-live-fp-5274.service
+
+[Install]
+WantedBy=timers.target

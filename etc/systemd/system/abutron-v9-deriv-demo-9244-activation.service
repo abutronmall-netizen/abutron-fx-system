@@ -1,0 +1,25 @@
+[Unit]
+Description=ABUTRON V9 Deriv DEMO 9244 account-bound native activation ACK
+After=abutron-pr37-direct-writer-demo9244-qa.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>
+Environment=PYTHONPATH=/opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>/src
+Environment=ABUTRON_LIVE_TRADING_ENABLED=false
+ExecStart=/usr/bin/python3 -B /opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>/ops/v9-cutover/activation_deriv_demo.py --account 9244 --ack
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/apex-signup
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryMax=250M
+TimeoutStartSec=25s

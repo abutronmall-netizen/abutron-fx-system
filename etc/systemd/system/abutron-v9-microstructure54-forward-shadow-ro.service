@@ -1,0 +1,23 @@
+[Unit]
+Description=ABUTRON V9 54-input authenticated Deriv M5 forward research (NO ORDERS)
+After=local-fs.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B /var/lib/abutron-v9-eight-account-learning/research-momentum-ob-20261121/v9_54feature_forward_shadow_ro.py
+Environment=PYTHONPATH=/opt/abutron-v9-demo-risk-20261121/src:/var/lib/abutron-v9-eight-account-learning/research-momentum-ob-20261121
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-v9-eight-account-learning/validation/microstructure54-forward
+TimeoutStartSec=80s
+MemoryMax=500M
+TasksMax=24

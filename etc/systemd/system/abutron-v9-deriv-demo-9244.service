@@ -1,0 +1,30 @@
+[Unit]
+Description=ABUTRON V9 Deriv DEMO 9244 native agentic decision and order runner
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>/src/abutron/agent/production_deriv_demo.py
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>
+Environment=PYTHONPATH=/opt/abutron-v9-migration-qa-20261120/v9-deriv-7593-9244-<num>/src
+Environment=ABUTRON_DATA_ROOT=/var/lib/abutron-v9-production-9244
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=ABUTRON_LIVE_TRADING_ENABLED=false
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B -m abutron.agent.production_deriv_demo --account 9244 --mode execute
+TimeoutStartSec=45s
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-v9-production-9244 /var/lib/apex-signup /var/lib/private/abutron-pr37-direct-writer-demo9244-qa/terminal/MQL5/Files
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryMax=1600M
+TasksMax=120

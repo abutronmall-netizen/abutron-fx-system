@@ -1,0 +1,8 @@
+[Unit]
+Description=Read account-bound Deriv DEMO project market and native contract terms for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/abutron/deriv-v9-market-observer/inspect_session.py %i
+TimeoutStartSec=65
+UMask=0077

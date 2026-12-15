@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh V9 54-input Deriv broker M5 forward shadow every minute
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Persistent=true
+Unit=abutron-v9-microstructure54-forward-shadow-ro.service
+[Install]
+WantedBy=timers.target
