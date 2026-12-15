@@ -1,0 +1,60 @@
+{
+  "archived_native_mt5_tick_report_sha256": "a42ab1126ac543943b64c32500fbf708db3c8db336cead0d734accd58cbd1025",
+  "cost_reference_p95_is_historical_not_live": true,
+  "crossvalidated_official_public_deriv_spot_vs_native_mt5": true,
+  "crossvalidation_report_sha256": "666168dd4a29a62f<num>d4ee6ce8dd8b39216ac7807cbe767a693748bd5ba",
+  "generated_utc": "2026-11-07T18:35:31.260977+00:00",
+  "historical_broker_commission_contract_sha256": "ae08da119677d6768ea06b<num>ca7a6c1d8668fe7642a43be61ed08d41b58",
+  "live_ask_available": false,
+  "live_order_or_model_promotion_authority": false,
+  "native_request_to_fill_model_specific_costs_not_verified": true,
+  "schema": "abutron.deriv.public_spot_research_calibration.v1",
+  "source": "DERIV_OFFICIAL_PUBLIC_SPOT_NOT_AUTHENTICATED_MT5_LIVE_BID_ASK",
+  "symbols": {
+    "R_10": {
+      "historical_broker_deal_commission_reference_bps": 0.3974,
+      "historical_exact_quote_basis_rate": 0.989967,
+      "historical_observed_spread_p95_bps": 0.002059,
+      "matched_native_timestamps": 299,
+      "mt5_bid_round_digits": 3,
+      "mt5_quote_match_best_basis": "bid",
+      "mt5_symbol": "Volatility 10 Index.0"
+    },
+    "R_100": {
+      "historical_broker_deal_commission_reference_bps": 3.7564,
+      "historical_exact_quote_basis_rate": 1,
+      "historical_observed_spread_p95_bps": 0.176886,
+      "matched_native_timestamps": 293,
+      "mt5_bid_round_digits": 2,
+      "mt5_quote_match_best_basis": "bid",
+      "mt5_symbol": "Volatility 100 Index.0"
+    },
+    "R_25": {
+      "historical_broker_deal_commission_reference_bps": 0.9112,
+      "historical_exact_quote_basis_rate": 1,
+      "historical_observed_spread_p95_bps": 0.003506,
+      "matched_native_timestamps": 300,
+      "mt5_bid_round_digits": 3,
+      "mt5_quote_match_best_basis": "bid",
+      "mt5_symbol": "Volatility 25 Index.0"
+    },
+    "R_50": {
+      "historical_broker_deal_commission_reference_bps": 1.791,
+      "historical_exact_quote_basis_rate": 1,
+      "historical_observed_spread_p95_bps": 0.009976,
+      "matched_native_timestamps": 300,
+      "mt5_bid_round_digits": 4,
+      "mt5_quote_match_best_basis": "bid",
+      "mt5_symbol": "Volatility 50 Index.0"
+    },
+    "R_75": {
+      "historical_broker_deal_commission_reference_bps": 3.1236,
+      "historical_exact_quote_basis_rate": 0.986711,
+      "historical_observed_spread_p95_bps": 0.00281,
+      "matched_native_timestamps": 301,
+      "mt5_bid_round_digits": 2,
+      "mt5_quote_match_best_basis": "native_precision_rounded_public",
+      "mt5_symbol": "Volatility 75 Index.0"
+    }
+  }
+}

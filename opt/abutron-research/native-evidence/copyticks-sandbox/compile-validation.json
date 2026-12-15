@@ -1,0 +1,19 @@
+{
+  "schema": "abutron.isolated_native_copyticks.compile_validation.v1",
+  "checked_utc": "2026-11-07T20:34:08.902589+00:00",
+  "source_sha256": "516e5bcb20b44edf7e8ba796d714c288ec1c<num>c68ad155cac2d8757a0c3",
+  "binary_sha256": "dcab4f5dfbfb872091cd684d514125cfb5943dcaa231d247edb518cd55456b21",
+  "source_bytes": 4040,
+  "binary_bytes": 17120,
+  "compile_receipt_zero_errors_zero_warnings": true,
+  "compiled_by": "inactive QA terminal MetaEditor",
+  "live_6207_client_terminal_modified": false,
+  "live_mt5_ea_modified": false,
+  "order_router_modified": false,
+  "broker_session_connected_for_this_test": false,
+  "dedicated_authenticated_6207_terminal_verified": false,
+  "continuous_native_copyticks_proven": false,
+  "broker_orders_submitted": 0,
+  "production_enabled": false,
+  "activation_blocker": "NO_VERIFIED_SEPARATE_AUTHENTICATED_READONLY_DEMO_6207_TERMINAL"
+}
