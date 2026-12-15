@@ -1,0 +1,126 @@
+{
+  "schema": "abutron.fpmarkets.registry.v1",
+  "broker": "FP Markets",
+  "platform": "MT5",
+  "environments": [
+    "DEMO",
+    "LIVE"
+  ],
+  "server_options": {
+    "DEMO": [
+      "FPMarketsSC-Demo",
+      "FPMarketsSC-Demo Server",
+      "FPMarketsLtd-Demo2"
+    ],
+    "LIVE": [
+      "FPMarketsSC-Live",
+      "FPMarketsLtd-Live2"
+    ]
+  },
+  "requires_exact_broker_native_account_proof": true,
+  "execution_enabled": false,
+  "source_policy": "authenticated_broker_native_only",
+  "timeframes": [
+    "M1",
+    "M5",
+    "M15",
+    "H1",
+    "H4",
+    "D1"
+  ],
+  "targets": [
+    {
+      "canonical": "XAUUSD",
+      "aliases": [
+        "XAUUSD.r",
+        "XAUUSD",
+        "GOLD"
+      ]
+    },
+    {
+      "canonical": "BTCUSD",
+      "aliases": [
+        "BTCUSD"
+      ]
+    },
+    {
+      "canonical": "EURUSD",
+      "aliases": [
+        "EURUSD.r",
+        "EURUSD"
+      ]
+    },
+    {
+      "canonical": "GBPUSD",
+      "aliases": [
+        "GBPUSD.r",
+        "GBPUSD"
+      ]
+    },
+    {
+      "canonical": "USDJPY",
+      "aliases": [
+        "USDJPY.r",
+        "USDJPY"
+      ]
+    },
+    {
+      "canonical": "AUDUSD",
+      "aliases": [
+        "AUDUSD.r",
+        "AUDUSD"
+      ]
+    },
+    {
+      "canonical": "US100",
+      "aliases": [
+        "US100",
+        "USTEC",
+        "NAS100"
+      ]
+    },
+    {
+      "canonical": "US30",
+      "aliases": [
+        "US30",
+        "DJ30"
+      ]
+    },
+    {
+      "canonical": "SP500",
+      "aliases": [
+        "US500",
+        "SP500",
+        "SPX500"
+      ]
+    },
+    {
+      "canonical": "GER40",
+      "aliases": [
+        "GER40",
+        "DE40",
+        "DAX40"
+      ]
+    },
+    {
+      "canonical": "USOIL",
+      "aliases": [
+        "XTIUSD"
+      ]
+    },
+    {
+      "canonical": "USDCHF",
+      "aliases": [
+        "USDCHF.r",
+        "USDCHF"
+      ]
+    },
+    {
+      "canonical": "NZDUSD",
+      "aliases": [
+        "NZDUSD.r",
+        "NZDUSD"
+      ]
+    }
+  ]
+}
