@@ -1,0 +1,30 @@
+[Unit]
+Description=ABUTRON 8-account broker native history coverage evidence read only (no trade authority)
+After=local-fs.target
+ConditionPathExists=/usr/local/sbin/abutron-issue22-eight-native-accounts-readonly-v2.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-issue22-eight-native-accounts-readonly-v2.py --deriv /var/lib/abutron-v4-broker-crm-supervisor-6207/deriv-three-native-fullrange-financial-history.json --fp-0512 /var/lib/apex/operator-live/fp-native-history.json --fp-1636 /var/lib/apex/operator-live/fp-native-history-account-80cf848587fcec6311dd93560c1c46c6.json --fp-1622 /var/lib/apex/operator-live/fp-native-history-account-14eef404262094655b2040c8ced86a53.json --fp-2582 /var/lib/apex/operator-live/fp-native-history-account-6c396441ac5d4b76b2f1ffaf2951beb3.json --live /var/lib/abutron-fp9392-live-fullrange-proof/latest.json --owner /var/lib/abutron-v4-broker-crm-supervisor-6207/customer-wide-risk-evidence.json --crm /var/lib/apex-signup/accounts.sqlite3 --out /opt/abutron-v9-agentic-release-review/ISSUE22_EIGHT_NATIVE_ACCOUNT_COVERAGE_LATEST.json
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/abutron-v9-agentic-release-review
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+LockPersonality=yes
+MemoryMax=120M
+CPUQuota=15%
+TasksMax=12
+TimeoutStartSec=16s
+StandardOutput=journal
+StandardError=journal

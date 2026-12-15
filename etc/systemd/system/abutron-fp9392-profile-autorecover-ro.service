@@ -1,0 +1,15 @@
+[Unit]
+Description=ABUTRON FP LIVE 9392 read-only MT5 history GUI recovery (never trading)
+After=local-fs.target abutron-client-mt5-manager.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp9392-profile-autorecover-ro
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-fp9392-profile-autorecover-ro
+UMask=0077
+TimeoutStartSec=24s

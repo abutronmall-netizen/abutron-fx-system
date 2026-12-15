@@ -1,0 +1,16 @@
+[Unit]
+Description=ABUTRON FP LIVE 9392 bounded READ-ONLY broker worker restart after crash (never orders)
+After=abutron-client-mt5-manager.service local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp9392-worker-reconnect-ro
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-fp9392-worker-reconnect-ro
+UMask=0077
+TimeoutStartSec=24s

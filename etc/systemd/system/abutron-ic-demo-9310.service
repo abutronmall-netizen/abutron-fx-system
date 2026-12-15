@@ -1,0 +1,28 @@
+# AF-76: IC Markets DEMO ••••9310 runs FP DEMO 0512's MACROSS_M1 book (p48+p52). David 3 Dec 2026 20:16 SAST.
+# DEMO only (hard guards: CRM IC Markets/DEMO/ICMarketsSC-Demo + EA guard). Orders only while the portal switch is ON.
+# REVERT: bash /root/backups/ic-demo-trading-*/REVERT.sh
+[Unit]
+Description=ABUTRON IC Markets DEMO 9310 MACROSS_M1 runner (0512 setup; DEMO orders via portal switch only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=30%
+MemoryMax=400M
+TimeoutStartSec=120
+EnvironmentFile=/etc/abutron/ic-demo-9310.env
+Environment=ABUTRON_IC_CID=6cf75abcce<num>ddb98c49cb23b72
+Environment=PYTHONPATH=/opt/abutron-v9-fp13-p52-pause-rsi2-0512-20261203T0612Z/src
+WorkingDirectory=/opt/abutron-ic-demo-trading
+StateDirectory=abutron-ic-demo-9310
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=-/var/lib/private/abutron-client-mt5-6cf75abcce<num>ddb98c49cb23b72/terminal/MQL5/Files
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B /opt/abutron-ic-demo-trading/ic_demo_runner.py

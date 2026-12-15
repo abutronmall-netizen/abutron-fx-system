@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP 0512 original cross-session ACK vs broker deal audit (READ ONLY)
+After=local-fs.target fp-native-history-readonly.service fp-native-reconcile-readonly.service
+Wants=fp-native-history-readonly.service fp-native-reconcile-readonly.service
+ConditionPathExists=/usr/local/sbin/abutron-fp0512-original-cross-session-ack-ro
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp0512-original-cross-session-ack-ro
+StateDirectory=abutron-fp0512-cross-session-ack-audit
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-fp0512-cross-session-ack-audit
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+MemoryMax=160M
+TasksMax=12
+TimeoutStartSec=45s
+StandardOutput=journal
+StandardError=journal

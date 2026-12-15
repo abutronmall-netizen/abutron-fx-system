@@ -1,0 +1,16 @@
+[Unit]
+Description=ABUTRON FP LIVE 9392 epoch-zero native history and cashflow reconciliation (READ ONLY)
+After=abutron-client-mt5-manager.service local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp9392-fullrange-history-observer-ro
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-fp9392-live-fullrange-proof
+UMask=0077
+TimeoutStartSec=25s

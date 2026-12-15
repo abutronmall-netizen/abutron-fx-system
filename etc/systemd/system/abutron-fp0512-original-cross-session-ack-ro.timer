@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON independently verify original archived FP 0512 ACKs every minute
+
+[Timer]
+OnBootSec=120s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-fp0512-original-cross-session-ack-ro.service
+
+[Install]
+WantedBy=timers.target

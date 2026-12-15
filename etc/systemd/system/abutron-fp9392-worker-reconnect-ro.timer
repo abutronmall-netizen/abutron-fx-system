@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP LIVE 9392 read-only worker crash recovery every 3 minutes
+
+[Timer]
+OnBootSec=150s
+OnUnitInactiveSec=180s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-fp9392-worker-reconnect-ro.service
+
+[Install]
+WantedBy=timers.target

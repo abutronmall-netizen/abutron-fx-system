@@ -1,0 +1,31 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 account-bounded broker-native deal+balance reconciliation (read-only)
+After=local-fs.target
+ConditionPathExists=/usr/local/sbin/abutron-issue22-fp0512-inception-ledger-readonly-v2.py
+ConditionPathExists=/var/lib/private/abutron-issue48-fp0512-hydrated-final/native-snapshot-2.txt
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-issue22-fp0512-inception-ledger-readonly-v2.py --native /var/lib/private/abutron-issue48-fp0512-hydrated-final/native-snapshot-2.txt --fresh /var/lib/apex-signup/fp-native-history/35b81a287b6a030f2f46ff426b135e6c.json --notice-utc 2026-10-23T18:55:35Z --out /opt/abutron-v9-agentic-release-review/ISSUE22_FP0512_NATIVE_INCEPTION_LEDGER_LATEST.json --max-fresh-age 90
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/abutron-v9-agentic-release-review
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+LockPersonality=yes
+MemoryMax=100M
+CPUQuota=15%
+TasksMax=12
+TimeoutStartSec=16s
+StandardOutput=journal
+StandardError=journal

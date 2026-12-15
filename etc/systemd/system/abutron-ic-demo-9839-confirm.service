@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON IC Markets DEMO 9839 portal confirmation (effective mirrors desired for this one IC DEMO cid only)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/abutron/ic-demo-9839-confirm.env
+ExecStart=/usr/bin/python3 -B /opt/abutron-ic-demo-trading/ic_demo_confirm.py
+Nice=10
+CPUQuota=10%
+TimeoutStartSec=40

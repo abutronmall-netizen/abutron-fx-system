@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON restore missing FP LIVE 9392 read-only history after MT5 restarts
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=45s
+AccuracySec=3s
+Persistent=false
+Unit=abutron-fp9392-profile-autorecover-ro.service
+
+[Install]
+WantedBy=timers.target

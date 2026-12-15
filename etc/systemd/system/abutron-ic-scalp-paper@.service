@@ -1,0 +1,22 @@
+[Unit]
+Description=ABUTRON IC DEMO %i scalp PAPER book (M1/M5 shadow; NO orders, logs scalp-paper.jsonl only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=10%
+MemoryMax=150M
+TimeoutStartSec=50
+EnvironmentFile=/etc/abutron/ic-scalp-paper-%i.env
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B /opt/abutron-ic-scalp-paper/scalp_paper.py %i
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/apex-signup
+ReadWritePaths=/var/lib/abutron-ic-demo-%i /var/lib/abutron-ic-scalp-paper

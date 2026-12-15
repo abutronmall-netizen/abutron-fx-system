@@ -1,0 +1,10 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 Issue44 read-only release/rollback eligibility rescan
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+Unit=abutron-fp0512-issue44-release-readiness-ro.service
+[Install]
+WantedBy=timers.target

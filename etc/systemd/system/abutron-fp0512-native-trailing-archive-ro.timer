@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP0512 DEMO native immutable trailing intent/result/proof periodic archival
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=10s
+AccuracySec=2s
+Persistent=true
+Unit=abutron-fp0512-native-trailing-archive-ro.service
+
+[Install]
+WantedBy=timers.target

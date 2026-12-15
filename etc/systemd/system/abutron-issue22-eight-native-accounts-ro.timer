@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON independent eight-account native broker history coverage rescan
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+Unit=abutron-issue22-eight-native-accounts-ro.service
+
+[Install]
+WantedBy=timers.target

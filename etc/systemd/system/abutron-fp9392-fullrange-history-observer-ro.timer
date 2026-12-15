@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP LIVE 9392 verify epoch-zero native history every 30 seconds
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+Persistent=false
+Unit=abutron-fp9392-fullrange-history-observer-ro.service
+
+[Install]
+WantedBy=timers.target

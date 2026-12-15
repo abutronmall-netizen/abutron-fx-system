@@ -1,0 +1,11 @@
+[Unit]
+Description=Evaluate IC Markets DEMO 9839 MACROSS_M1 runner every 30 s
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+Unit=abutron-ic-demo-9839.service
+
+[Install]
+WantedBy=timers.target
