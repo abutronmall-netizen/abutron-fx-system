@@ -1,0 +1,21 @@
+/* FP Markets V9 13/13 inference readiness. Display only. */
+.fpv9-readiness{margin:0 0 18px}
+.fpv9-readiness .panel-head{gap:12px;align-items:center}
+.fpv9-state{border:1px solid #52677b;border-radius:999px;padding:7px 12px;
+  color:#c6d7e7;font-size:12px;font-weight:750;letter-spacing:.4px;white-space:nowrap}
+.fpv9-state[data-state="complete"]{border-color:#3a9c80;color:#88e9bc}
+.fpv9-state[data-state="partial"]{border-color:#a98243;color:#f8d28a}
+.fpv9-state[data-state="unverified"]{border-color:#9c5e5e;color:#f3a4a4}
+.fpv9-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.fpv9-account{background:rgba(12,31,47,.72);border:1px solid rgba(134,173,197,.26);
+  border-radius:12px;padding:16px;min-width:0;display:flex;flex-direction:column;gap:7px}
+.fpv9-account-label{font-size:12px;font-weight:750;color:#b9d5e5}
+.fpv9-account-count{font-size:30px;font-weight:800;letter-spacing:-.5px;
+  color:#f7dc9b;font-variant-numeric:tabular-nums}
+.fpv9-account-count[data-state="complete"]{color:#88e9bc}
+.fpv9-account-sub{color:#9eb9cc;font-size:12px}
+.fpv9-account-reason{font-size:12px;color:#f4c28e;line-height:1.5}
+.fpv9-account-good{font-size:12px;color:#88e9bc;line-height:1.5}
+.fpv9-updated{font-size:12px;color:#9fb9c8;margin:12px 0 0;line-height:1.5}
+@media(max-width:720px){.fpv9-grid{grid-template-columns:1fr}
+ .fpv9-readiness .panel-head{flex-wrap:wrap}}

@@ -1,0 +1,22 @@
+html,body{margin:0;min-height:100%;background:#070d16;color:#e7eef7;font:15px/1.45 "Segoe UI",system-ui,sans-serif;}
+.wrap{max-width:420px;margin:0 auto;padding:72px 24px;}
+.brand{letter-spacing:.16em;font-size:12px;color:#8ea3bf;text-transform:uppercase;margin-bottom:10px;}
+h1{font-size:28px;margin:0 0 8px;font-weight:650;}
+.sub{color:#9cb0cb;margin:0 0 28px;}
+form{background:#101929;border:1px solid #24344a;border-radius:14px;padding:24px;}
+label{display:block;font-size:12px;color:#9cb0cb;margin:0 0 6px;text-transform:uppercase;letter-spacing:.06em;}
+input{width:100%;box-sizing:border-box;background:#0b121c;border:1px solid #2a3d55;color:#e7eef7;border-radius:8px;padding:11px 12px;margin-bottom:16px;font-size:15px;}
+button{width:100%;border:0;border-radius:8px;padding:12px 14px;background:#1f6feb;color:#fff;font-weight:650;cursor:pointer;}
+button:disabled{opacity:.6;cursor:wait;}
+.err{display:none;background:#3a1518;color:#ffd2d2;border:1px solid #6b2a2e;border-radius:8px;padding:10px 12px;margin-bottom:16px;}
+.err.show{display:block;}
+.fine{margin-top:18px;color:#7d8fa6;font-size:12px;}
+
+.enrol{background:#101929;border:1px solid #24344a;border-radius:14px;padding:24px;margin-top:8px}
+.enrol h2{font-size:18px;margin:0 0 8px}
+.enrol p{color:#9cb0cb;margin:0 0 14px;font-size:14px}
+.enrol .qr{display:block;width:220px;height:220px;margin:6px auto 14px;background:#fff;border-radius:10px;padding:8px;box-sizing:border-box}
+.enrol details{margin:0 0 14px;color:#9cb0cb;font-size:13px}
+.enrol code{display:block;margin-top:6px;word-break:break-all;color:#e7eef7;font-size:14px;letter-spacing:.06em}
+.enrol .skip{background:transparent;border:1px solid #2a3d55;color:#9cb0cb;margin-top:10px}
+.enrol .enrol-done{color:#7ee2a8;font-weight:600}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="apex-prefix" content="">
+<title>ABUTRON · Research OS operator sign-in</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230c2029%22%2F%3E%3Cpath%20d%3D%22M9%2051%2027%2011h10l18%2040H43l-5-12H25l-5%2012ZM29%2029h5l-2.5-6Z%22%20fill%3D%22%23ecf5f6%22%2F%3E%3Cpath%20d%3D%22m48%2013%207%207-7%207-7-7z%22%20fill%3D%22%2365e8c8%22%2F%3E%3C%2Fsvg%3E">
+<link rel="stylesheet" href="assets/login.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">ABUTRON · RESEARCH OS</div>
+  <h1>Operator sign-in</h1>
+  <p class="sub">This dashboard is research and operations status only. It cannot place orders.</p>
+  <div class="err" id="loginError" role="alert"></div>
+  <form id="loginForm" autocomplete="off">
+    <label for="username">Username</label>
+    <input id="username" name="username" required maxlength="80" autocomplete="username">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+    <label for="totp">Authenticator code (if set up)</label>
+    <input id="totp" name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+    <button type="submit" id="loginBtn">Sign in</button>
+  </form>
+  <section class="enrol" id="enrolPanel" hidden>
+    <h2>Set up your authenticator</h2>
+    <p>Scan this QR code with Google Authenticator, Microsoft Authenticator or 1Password, then enter the 6-digit code it shows. Once confirmed, the code is required at every sign-in.</p>
+    <img class="qr" id="enrolQr" alt="Authenticator setup QR code">
+    <details><summary>Can't scan? Enter the key manually</summary><code id="enrolKey"></code></details>
+    <form id="enrolForm" autocomplete="off">
+      <label for="enrolCode">6-digit code from your app</label>
+      <input id="enrolCode" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code">
+      <button type="submit" id="enrolConfirm">Confirm and turn on</button>
+    </form>
+    <p class="enrol-done" hidden>Authenticator is on. Opening the dashboard…</p>
+    <button type="button" class="skip" id="enrolSkip">Skip for now (ask again next sign-in)</button>
+  </section>
+  <p class="fine">Session expires after 8 hours, or 60 minutes idle. Access is audited.</p>
+</div>
+<script src="assets/login.js" defer></script>
+</body>
+</html>

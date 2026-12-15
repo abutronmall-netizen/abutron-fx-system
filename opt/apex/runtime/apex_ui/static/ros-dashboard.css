@@ -1,0 +1,21 @@
+:root{color-scheme:dark light}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0e1116;color:#e6e8eb}
+.rd-top{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid #2a2f38;background:#131820;position:sticky;top:0;z-index:2}
+.rd-brand{font-weight:700;letter-spacing:.06em}.rd-brand span{color:#4fd1a1;margin-left:6px}
+.rd-badges{display:flex;gap:8px;flex-wrap:wrap;flex:1}
+.rd-badge{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid #3a4150;opacity:.9}
+.rd-user{font-size:12px}.rd-user button{margin-left:8px;background:#1d2430;color:inherit;border:1px solid #3a4150;border-radius:6px;padding:4px 10px;cursor:pointer}
+main{padding:14px 18px 60px;max-width:1500px;margin:0 auto}
+h2{margin:26px 0 6px;font-size:18px}h3{margin:16px 0 6px;font-size:15px}
+.rd-meta{margin:4px 0 8px;font-size:12px;opacity:.75}
+.rd-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:10px 0}
+.rd-card{border:1px solid #2a2f38;border-radius:10px;padding:10px 12px;background:#131820}
+.rd-card b{display:block;font-size:20px}.rd-card span{font-size:12px;opacity:.75}
+.rd-scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:620px}
+th,td{padding:5px 9px;border-bottom:1px solid #232933;text-align:left;white-space:nowrap}
+th{font-size:12px;opacity:.8;font-weight:600}
+td.wrap{white-space:normal;min-width:180px}
+.sym{font-weight:600}.up,.ok{color:#3ddc97}.down,.bad{color:#ff6b6b}.flat,.dim{opacity:.7}.warn{color:#f5c542}
+td[title]{cursor:help}

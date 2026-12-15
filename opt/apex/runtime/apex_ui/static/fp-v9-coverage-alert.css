@@ -1,0 +1,7 @@
+/* Persistent operator-only alert, driven by verified 13/13 state transitions. */
+.fpv9-coverage-alert{border:1px solid #445f76;border-radius:12px;padding:12px 15px;margin:12px 0 16px;line-height:1.5;font-size:13px;color:#c1d6e8;background:rgba(15,33,48,.7)}
+.fpv9-coverage-alert[data-level="loss"]{border-color:#d97869;background:rgba(94,27,29,.34);color:#ffd2c7}
+.fpv9-coverage-alert[data-level="loss"] strong{display:block;margin-bottom:6px;letter-spacing:.25px}
+.fpv9-coverage-alert[data-level="loss"] p{margin:6px 0;overflow-wrap:anywhere}
+.fpv9-coverage-alert[data-level="recovered"]{border-color:#48a58b;background:rgba(18,87,65,.2);color:#a1efc9}
+.fpv9-coverage-alert[data-level="unknown"]{color:#f6d199}
