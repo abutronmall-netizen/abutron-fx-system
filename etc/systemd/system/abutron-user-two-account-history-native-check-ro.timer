@@ -1,0 +1,12 @@
+[Unit]
+Description=Validate private 6207/0512 XLSX history digests against fresh broker-native data every two minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=120s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-user-two-account-history-native-check-ro.service
+
+[Install]
+WantedBy=timers.target

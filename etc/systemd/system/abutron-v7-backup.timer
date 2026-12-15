@@ -1,0 +1,11 @@
+[Unit]
+Description=Abutron V7 daily encrypted local PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 03:10:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+Unit=abutron-v7-backup.service
+
+[Install]
+WantedBy=timers.target

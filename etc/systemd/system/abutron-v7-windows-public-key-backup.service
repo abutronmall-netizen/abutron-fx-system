@@ -1,0 +1,19 @@
+[Unit]
+Description=Abutron V7 supplementary Windows-public-key PostgreSQL recovery and private offsite verification
+After=postgresql.service network-online.target
+Wants=network-online.target
+Requires=postgresql.service
+ConditionPathExists=/etc/abutron/v7-offsite-rclone.conf
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/local/sbin/abutron-v7-windows-public-key-backup
+TimeoutStartSec=15min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/abutron-v7-windows-recovery /var/lib/abutron-v7-windows-keyring /run/lock /etc/abutron

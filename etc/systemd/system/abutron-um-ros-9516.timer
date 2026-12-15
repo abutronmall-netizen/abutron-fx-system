@@ -1,0 +1,11 @@
+[Unit]
+Description=Evaluate the Ultima LIVE 9516 Research OS lineup (portal-gated) every 30 s
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+Unit=abutron-um-ros-9516.service
+
+[Install]
+WantedBy=timers.target

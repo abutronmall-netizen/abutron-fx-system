@@ -1,0 +1,14 @@
+[Unit]
+Description=ABUTRON Ultima LIVE rule guard (David's manual-trade rules; close / add-SL only, never opens)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/abutron/ultima-guard.env
+ExecStart=/usr/bin/python3 -B /opt/abutron-ultima-guard/ultima_guard.py
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target
