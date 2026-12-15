@@ -1,0 +1,6 @@
+/* ABUTRON public site, sign-up and legal pages · shared polish (12 Dec 2026). */
+h1,h2{letter-spacing:-.03em}
+.fields label{display:grid;grid-template-columns:auto 1fr;column-gap:4px;row-gap:8px;align-items:baseline}
+.fields label>span{justify-self:start}
+.fields label>*:not(span){grid-column:1/-1}
+.brand small{letter-spacing:.14em}

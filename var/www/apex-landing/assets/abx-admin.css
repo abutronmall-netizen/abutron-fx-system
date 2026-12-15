@@ -1,0 +1,32 @@
+/* ABUTRON admin CRM · clean ops console layer (12 Dec 2026). Presentation only. */
+body{background:var(--abx-bg)}
+.sidebar{background:#0a1320;border-right:1px solid var(--abx-line)}
+.topbar{background:rgba(7,13,22,.86);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-bottom:1px solid var(--abx-line)}
+.page-heading h1{letter-spacing:-.035em;font-weight:800}
+.page-heading p{color:var(--abx-muted)}
+.eyebrow{letter-spacing:.14em}
+.panel,.metric{background:var(--abx-surface);border-color:var(--abx-line);border-radius:var(--abx-r-lg)}
+.metric{transition:border-color .15s ease}
+.metric:hover{border-color:var(--abx-line-2)}
+.metric strong{font-weight:800;letter-spacing:-.03em}
+.metric span,.metric small{color:var(--abx-muted)}
+table{border-collapse:separate;border-spacing:0;width:100%}
+th{color:var(--abx-muted);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:#0c1623;border-bottom:1px solid var(--abx-line)}
+td{border-bottom:1px solid rgba(34,52,74,.7)}
+tbody tr:hover td{background:rgba(58,231,171,.035)}
+.state{border-radius:999px;padding:4px 10px;font-size:10.5px;letter-spacing:.06em}
+.system-row{flex-wrap:wrap;gap:8px 12px}
+.system-row .state{white-space:normal;text-align:right;max-width:100%}
+.empty{color:var(--abx-muted);border:1px dashed var(--abx-line-2);border-radius:var(--abx-r);padding:22px;text-align:center;background:rgba(15,26,40,.5)}
+input,select,textarea{border-radius:10px}
+.btn,.mini-btn{border-radius:10px}
+#toast{border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+/* Research OS panel belongs to the Overview only */
+#tab-overview[hidden] ~ #research-os-panel{display:none}
+.main:has(> #tab-overview[hidden]) #research-os-panel{display:none}
+.main{min-width:0}
+@media (max-width:740px){
+ .page-heading{flex-wrap:wrap;gap:14px}
+ .panel{padding-left:16px;padding-right:16px}
+ #sideNav{scrollbar-width:none}
+}

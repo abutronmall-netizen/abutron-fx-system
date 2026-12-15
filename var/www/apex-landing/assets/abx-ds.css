@@ -1,0 +1,80 @@
+/* ABUTRON design system · shared layer (12 Dec 2026). Self-hosted fonts (CSP font-src 'self'), tokens, polish.
+   Presentation only: no data, API or logic changes. Loaded last on every abutronfx.online page. */
+@font-face{font-family:"Manrope";font-style:normal;font-weight:200 800;font-display:swap;src:url(/assets/fonts/manrope-latin-wght.woff2) format("woff2-variations"),url(/assets/fonts/manrope-latin-wght.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url(/assets/fonts/ibm-plex-mono-latin-400.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:500;font-display:swap;src:url(/assets/fonts/ibm-plex-mono-latin-500.woff2) format("woff2")}
+:root{
+ --abx-font:"Manrope",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+ --abx-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+ --abx-bg:#070d16;--abx-surface:#0f1a28;--abx-surface-2:#14233a;--abx-line:#22344a;--abx-line-2:#2c4260;
+ --abx-text:#e8eff7;--abx-muted:#93a6ba;--abx-faint:#6f8399;
+ --abx-accent:#3ae7ab;--abx-accent-2:#1fb487;--abx-accent-ink:#03140d;
+ --abx-ok:#3ae7ab;--abx-ok-bg:rgba(58,231,171,.12);--abx-warn:#f5b955;--abx-warn-bg:rgba(245,185,85,.12);
+ --abx-down:#f27d85;--abx-down-bg:rgba(242,125,133,.12);--abx-info:#7cb7ff;
+ --abx-r-sm:8px;--abx-r:12px;--abx-r-lg:16px}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body{font-family:var(--abx-font)}
+body{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
+button,input,select,textarea{font-family:inherit}
+h1,h2,h3,h4{font-family:var(--abx-font)}
+code,kbd,pre,samp,.mono,.code-line{font-family:var(--abx-mono)}
+table,.metric strong,.stat b,.arh-value,.ros-n{font-variant-numeric:tabular-nums}
+img,svg,video,canvas{max-width:100%}
+::selection{background:rgba(58,231,171,.28);color:#fff}
+:focus-visible{outline:2px solid var(--abx-accent);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:#2a3d55 transparent}
+*::-webkit-scrollbar{width:9px;height:9px}*::-webkit-scrollbar-thumb{background:#2a3d55;border-radius:9px}*::-webkit-scrollbar-track{background:transparent}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* ---- Research OS panel (client #trading and admin overview) ---- */
+.ros-panel{min-width:0;max-width:100%;box-sizing:border-box;background:var(--abx-surface);border:1px solid var(--abx-line);border-radius:var(--abx-r-lg);padding:22px 24px;color:var(--abx-text)}
+.ros-title{font-size:19px;font-weight:700;letter-spacing:-.015em}
+.ros-meta{color:var(--abx-muted);opacity:1}
+.ros-foot{color:var(--abx-faint);opacity:1}
+.ros-sub{color:var(--abx-muted);opacity:1;letter-spacing:.1em}
+.ros-scroll{border-color:var(--abx-line);border-radius:var(--abx-r);background:rgba(7,13,22,.35);-webkit-overflow-scrolling:touch}
+.ros-table th{color:var(--abx-muted);opacity:1;background:#0c1623;border-bottom:1px solid var(--abx-line);padding:10px 12px}
+.ros-table td{border-top-color:rgba(34,52,74,.7);padding:9px 12px}
+.ros-table tbody tr:hover{background:rgba(58,231,171,.04)}
+.ros-sym{font-weight:700;letter-spacing:.01em}
+.ros-chip{font-size:11.5px;font-weight:650;padding:2px 9px}
+.ros-chip-live{background:var(--abx-ok-bg);color:var(--abx-ok);border-color:rgba(58,231,171,.35)}
+.ros-chip-up,.ros-up{color:#4fe3a9}.ros-chip-up{background:rgba(58,231,171,.09)}
+.ros-chip-down,.ros-down{color:#ff8f96}.ros-chip-down{background:rgba(242,125,133,.10)}
+.ros-chip-bad{background:var(--abx-down-bg);color:var(--abx-down);border-color:rgba(242,125,133,.4)}
+.ros-chip-closed{background:var(--abx-warn-bg);color:var(--abx-warn);border-color:rgba(245,185,85,.35)}
+.ros-chip-scan,.ros-chip-flat{background:rgba(147,166,186,.10);color:#b7c6d6;opacity:1}
+.ros-lastsig{color:var(--abx-faint);opacity:1}
+@media (max-width:640px){.ros-panel{padding:16px 14px;border-radius:var(--abx-r)}.ros-title{font-size:17px}}
+
+/* ---- Execution & signal health card ---- */
+.abutron-runtime-health{background:var(--abx-surface);border:1px solid var(--abx-line);border-radius:var(--abx-r-lg);padding:20px 22px;color:var(--abx-text)}
+.abutron-runtime-health .arh-head h2{font-size:17px;font-weight:700;letter-spacing:-.01em}
+.abutron-runtime-health .arh-clock{color:var(--abx-muted);font-size:12px;display:inline-flex;align-items:center;gap:7px}
+.abutron-runtime-health .arh-clock::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--abx-faint)}
+.abutron-runtime-health.arh-live .arh-clock::before{background:var(--abx-ok);box-shadow:0 0 0 3px rgba(58,231,171,.18)}
+.abutron-runtime-health .arh-grid{gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.abutron-runtime-health .arh-item{background:#0c1724;border:1px solid var(--abx-line);border-left-width:1px;border-radius:var(--abx-r);padding:14px 15px;overflow-wrap:break-word}
+.abutron-runtime-health .arh-item.arh-ok,.abutron-runtime-health .arh-item.arh-warning,.abutron-runtime-health .arh-item.arh-down,.abutron-runtime-health .arh-item.arh-unknown{border-left:1px solid var(--abx-line)}
+.abutron-runtime-health .arh-label{color:var(--abx-muted);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:9px}
+.abutron-runtime-health .arh-value{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:15px;font-weight:700;color:var(--abx-text)}
+.abutron-runtime-health .arh-item .arh-value,.abutron-runtime-health .arh-item.arh-ok .arh-value,.abutron-runtime-health .arh-item.arh-warning .arh-value,.abutron-runtime-health .arh-item.arh-down .arh-value{color:var(--abx-text)}
+.abutron-runtime-health .arh-detail{white-space:normal;color:#b9c7d6;font-size:12.5px;margin-top:10px}
+.abutron-runtime-health .arh-note{color:var(--abx-faint);font-size:12px}
+.abx-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:750;letter-spacing:.04em;text-transform:uppercase;line-height:1.4;border:1px solid transparent;white-space:nowrap;cursor:default}
+.abx-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.abx-pill-ok{color:var(--abx-ok);background:var(--abx-ok-bg);border-color:rgba(58,231,171,.3)}
+.abx-pill-warning{color:var(--abx-warn);background:var(--abx-warn-bg);border-color:rgba(245,185,85,.32)}
+.abx-pill-down{color:var(--abx-down);background:var(--abx-down-bg);border-color:rgba(242,125,133,.35)}
+.abx-pill-unknown{color:#aab8c7;background:rgba(147,166,186,.1);border-color:rgba(147,166,186,.25)}
+.arh-rows{display:grid;gap:9px;margin:0;padding:0;list-style:none}
+.arh-row{display:grid;gap:3px;padding:9px 0 0;border-top:1px solid rgba(34,52,74,.75)}
+.arh-row:first-child{border-top:0;padding-top:0}
+.arh-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.arh-row-name{font-weight:700;color:var(--abx-text);font-size:13px}
+.arh-row-sub{color:var(--abx-muted);font-size:12px;line-height:1.5}
+.arh-row-why{color:#f3cf8e;font-size:12px;line-height:1.5}
+.arh-row-why[title]{cursor:help}
+.arh-line{color:#b9c7d6;font-size:12.5px;line-height:1.55;margin:0}
+.arh-line+.arh-line{margin-top:4px}
+@media (max-width:640px){.abutron-runtime-health{padding:16px 14px}}

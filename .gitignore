@@ -1,0 +1,24 @@
+# never commit secrets or runtime data
+*.env.local
+auth.ini
+mt5_login*
+*.cred
+*.session
+*.session-journal
+*.key
+*.pem
+.htpasswd*
+*.db
+*.sqlite*
+*.log
+*.jsonl
+*.ex5
+*.zip
+*.tar*
+*.gz
+node_modules/
+venv/
+.venv/
+__pycache__/
+backups/
+data/

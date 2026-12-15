@@ -1,0 +1,27 @@
+.ros-panel{margin:18px 0;padding:20px;border:1px solid rgba(127,127,127,.28);border-radius:14px;background:rgba(127,127,127,.05);font-size:14px;line-height:1.4}
+.ros-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.ros-title{margin:0 8px 0 0;font-size:20px;font-weight:650;letter-spacing:-.01em}
+.ros-sub{margin:22px 0 8px;font-size:12px;font-weight:650;text-transform:uppercase;letter-spacing:.08em;opacity:.7}
+.ros-meta{margin:4px 0 0;opacity:.75;font-size:13px}
+.ros-foot{margin:10px 0 0;opacity:.65;font-size:12px}
+.ros-summary{margin:0 0 10px;display:flex;gap:6px;flex-wrap:wrap}
+.ros-chip{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;border:1px solid transparent}
+.ros-chip-live{background:rgba(26,158,85,.16);color:#1a9e55;border-color:rgba(26,158,85,.45)}
+.ros-chip-up{background:rgba(26,158,85,.10);color:#1a9e55}
+.ros-chip-down{background:rgba(214,69,69,.10);color:#d64545}
+.ros-chip-bad{background:rgba(214,69,69,.16);color:#d64545;border-color:rgba(214,69,69,.45)}
+.ros-chip-scan{background:rgba(127,127,127,.14);color:inherit;opacity:.85}
+.ros-chip-flat{background:rgba(127,127,127,.10);color:inherit;opacity:.7}
+.ros-chip-closed{background:rgba(214,158,46,.14);color:#c58a12;border-color:rgba(214,158,46,.4)}
+.ros-scroll{overflow-x:auto;border:1px solid rgba(127,127,127,.2);border-radius:10px}
+.ros-table{border-collapse:collapse;width:100%;min-width:640px}
+.ros-table th{padding:8px 12px;text-align:left;font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.06em;opacity:.65;background:rgba(127,127,127,.08);white-space:nowrap}
+.ros-table td{padding:7px 12px;border-top:1px solid rgba(127,127,127,.16);text-align:left;white-space:nowrap;vertical-align:middle}
+.ros-table .ros-n{text-align:right;font-variant-numeric:tabular-nums}
+.ros-table tbody tr:hover{background:rgba(127,127,127,.06)}
+.ros-sym{font-weight:650}
+.ros-up{color:#1a9e55}
+.ros-down{color:#d64545}
+.ros-table td[title]{cursor:help}
+.ros-bots{display:inline-block}
+.ros-lastsig{display:block;font-size:11px;opacity:.6;font-weight:400;margin-top:1px}

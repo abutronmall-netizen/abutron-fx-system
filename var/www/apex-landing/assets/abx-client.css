@@ -1,0 +1,10 @@
+/* ABUTRON client portal · fintech polish layer (12 Dec 2026). Presentation only. */
+body.apex-authenticated{background:var(--abx-bg)}
+.apex-workspace h1,.apex-workspace h2,.apex-workspace h3{letter-spacing:-.02em}
+.apex-workspace .eyebrow{letter-spacing:.14em}
+.trade-control-row{border-radius:var(--abx-r);transition:border-color .15s ease}
+.trade-control-row:hover{border-color:var(--abx-line-2)}
+.trade-state.on{color:var(--abx-ok)}
+.trade-switch[aria-checked="true"]{background:var(--abx-accent-2)}
+.empty{color:var(--abx-muted)}
+#apex-view-trading>#research-os-panel{margin-top:22px}
