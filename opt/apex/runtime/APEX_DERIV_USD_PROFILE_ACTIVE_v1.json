@@ -1,0 +1,112 @@
+{
+  "activated_at_utc": "2026-10-31T20:47:02.071268+00:00",
+  "configuration_origin": "DERIV INDICES.xlsx plus owner lot-size overrides, 2026-10-31",
+  "definition": "Independent broker-native USD gross SL/TP per position; fees and slippage excluded. No basket TP.",
+  "live_trading_allowed": false,
+  "lot_unit": "lots",
+  "override_applied_at_utc": "2026-10-31T21:10:01.699241+00:00",
+  "owner_override_at_utc": "2026-11-01T15:05:30.981298+00:00",
+  "owner_override_lots": {
+    "Boom 1000 Index.0": 0.2,
+    "Boom 150 Index.0": 1.0,
+    "Boom 300 Index.0": 1.0,
+    "Boom 600 Index.0": 0.5,
+    "Crash 1000 Index.0": 0.2,
+    "Crash 150 Index.0": 1.0,
+    "Crash 300 Index.0": 1.0,
+    "Crash 600 Index.0": 0.5,
+    "Volatility 10 Index.0": 6.0,
+    "Volatility 100 Index.0": 1.5,
+    "Volatility 25 Index.0": 1.0,
+    "Volatility 50 Index.0": 10.0,
+    "Volatility 75 Index.0": 0.15
+  },
+  "owner_override_reason": "2026-11-01: Each position TP 100 USD; SL 50 USD. No basket target.",
+  "rows": [
+    [
+      "Volatility 10 Index.0",
+      6.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Volatility 25 Index.0",
+      1.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Volatility 50 Index.0",
+      10.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Volatility 75 Index.0",
+      0.15,
+      50.0,
+      100.0
+    ],
+    [
+      "Volatility 100 Index.0",
+      1.5,
+      50.0,
+      100.0
+    ],
+    [
+      "Crash 150 Index.0",
+      1.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Crash 300 Index.0",
+      1.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Crash 600 Index.0",
+      0.5,
+      50.0,
+      100.0
+    ],
+    [
+      "Crash 1000 Index.0",
+      0.2,
+      50.0,
+      100.0
+    ],
+    [
+      "Boom 150 Index.0",
+      1.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Boom 300 Index.0",
+      1.0,
+      50.0,
+      100.0
+    ],
+    [
+      "Boom 600 Index.0",
+      0.5,
+      50.0,
+      100.0
+    ],
+    [
+      "Boom 1000 Index.0",
+      0.2,
+      50.0,
+      100.0
+    ]
+  ],
+  "schema": "apex.deriv.user_profile.review.v1",
+  "source_filename": "DERIV INDICES.xlsx",
+  "source_sha256": "f965a4f6cf9380a3c<num>d49b2af2b235243f82890f8fc14d01073ad1d1d",
+  "source_sheet": "Sheet1!A1:D14",
+  "status": "ACTIVE_DERIV_DEMO_USD_GROSS",
+  "stop_loss_unit": "USD_GROSS_BROKER_PNL",
+  "take_profit_unit": "USD_GROSS_BROKER_PNL"
+}
