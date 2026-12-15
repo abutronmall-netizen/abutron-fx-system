@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "/usr/bin/node" "/opt/abutron-dcmcp/node_modules/@wonderwhy-er/desktop-commander/dist/index.js" --no-onboarding

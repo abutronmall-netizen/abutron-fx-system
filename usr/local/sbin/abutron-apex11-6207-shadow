@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""ABUTRON APEX 1.1 read-only 6207 native M5 smoke test. NEVER routes orders."""
+from __future__ import annotations
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from datetime import datetime, timezone
+
+CID="d6fc2524ec373b8d1bc278a8be3ec635"
+BASE=Path("/var/lib/private/abutron-client-mt5-"+CID)
+SYMBOLS=tuple(f"Volatility {n} Index.0" for n in (10,25,50,75,100))
+WORKER_MAXAGE=35
+BAR_MAXAGE=360
+def consistent(p,limit):
+    if p.is_symlink(): raise RuntimeError("SYMLINK_DENIED")
+    with p.open("rb") as f:
+        a=os.fstat(f.fileno())
+        if not 0<a.st_size<=limit or a.st_mode & 0o022: raise RuntimeError("UNSAFE_SOURCE")
+        raw=f.read(limit+1)
+        b=os.fstat(f.fileno())
+    if len(raw)!=a.st_size or (a.st_ino,a.st_size,a.st_mtime_ns)!=(b.st_ino,b.st_size,b.st_mtime_ns):
+        raise RuntimeError("RACED_SOURCE")
+    return raw,a.st_mtime
+def main():
+    now=time.time()
+    health_raw,ts=consistent(BASE/"worker-health.json",20000)
+    health=json.loads(health_raw)
+    nonce=health.get("nonce","")
+    if (health.get("id")!=CID or health.get("broker")!="Deriv" or
+        health.get("mode")!="DEMO" or health.get("server")!="Deriv-Demo" or
+        health.get("status")!="CONNECTED" or health.get("heartbeat_fresh") is not True or
+        not isinstance(nonce,str) or not re.fullmatch(r"[a-f0-9]{32}",nonce) or
+        not -2<=now-ts<=WORKER_MAXAGE):
+        raise RuntimeError("BROKER_WORKER_AUTHENTICITY_OR_FRESHNESS_UNVERIFIED")
+    bar_path=BASE/"terminal/MQL5/Files"/("ABUTRON_NATIVE_BARS_V2_"+nonce+".txt")
+    raw,ts=consistent(bar_path,<num>)
+    if not -2<=now-ts<=BAR_MAXAGE: raise RuntimeError("BROKER_BAR_PUBLISHER_STALE")
+    lines=raw.decode("utf-8-sig").splitlines()
+    if lines[:2]!=["ABUTRON_NATIVE_BARS_V2",nonce]: raise RuntimeError("BAR_HEADER_OR_NONCE_MISMATCH")
+    bars={name:[] for name in SYMBOLS}
+    for line in lines[2:]:
+        f=line.split("\t")
+        if len(f)!=7 or f[1]!="M5" or f[0] not in bars: continue
+        symbol,_,st,*ohcl=f
+        try:
+            opened=int(st)
+            o,h,l,c=(float(v) for v in ohcl)
+        except (ValueError,OverflowError): raise RuntimeError("INVALID_NATIVE_BAR")
+        if not all(math.isfinite(v) and v>0 for v in (o,h,l,c)) or h<max(o,c) or l>min(o,c):
+            raise RuntimeError("BAD_OHLC_GEOMETRY")
+        if opened%300!=0: raise RuntimeError("INVALID_M5_ALIGNMENT")
+        if opened+300<=now:
+            bars[symbol].append({"symbol":symbol,"ts":opened+300,
+                "open":o,"high":h,"low":l,"close":c,
+                "is_closed":True,"provenance":"authenticated_mt5"})
+    for symbol,arr in bars.items():
+        if len(arr)<20 or any(x["ts"]>=y["ts"] for x,y in zip(arr,arr[1:])):
+            raise RuntimeError("CLOSED_BAR_CONTINUITY_OR_SAMPLE_INVALID:"+symbol)
+        if now-arr[-1]["ts"]>900: raise RuntimeError("LAST_CLOSED_BAR_STALE:"+symbol)
+    from abutron_replacement.bridge import AbutronApex11SignalBridge
+    # Research-only metadata inputs. Tick/spread/vol/commission are NOT yet
+    # cross-verified against independently measured broker specs and costs.
+    manifest=[{"symbol":s,"broker":"deriv","asset_class":"deriv_synthetic",
+               "tick_size":0.001,"spread_bps":3.0,"commission_bps":0.0,
+               "annual_vol":0.75,"max_weight":0.2,"timeframe_seconds":300}
+              for s in SYMBOLS]
+    bridge=AbutronApex11SignalBridge(manifest,warmup_bars=0)
+    last={}
+    allbars=sorted((v for arr in bars.values() for v in arr),key=lambda b:(b["ts"],b["symbol"]))
+    for b in allbars:
+        last[b["symbol"]]=bridge.on_closed_candle(b,observed_at=now)
+    out={"schema":"abutron.apex11.6207.broker_m5.smoke.v1",
+         "checked_utc":datetime.now(timezone.utc).isoformat(),
+         "account":"DEMO 6207","broker":"Deriv","source":"authenticated_native_MT5_bar_file",
+         "file_sha256":hashlib.sha256(raw).hexdigest(),
+         "broker_costs_native_verified":False,
+         "read_only":True,"orders_submitted":0,
+         "signals":[{"symbol":s,"bars_closed":len(bars[s]),
+                     "closed_at":int(last[s]["bar_closed_ts"]),
+                     "side":last[s]["status"],
+                     "decision_id":last[s]["decision_id"]}
+                     for s in SYMBOLS]}
+    out["execution_authorized"]=False
+    out["state"]="RESEARCH_ONLY_NOT_BROKER_QUALIFIED"
+    directory=Path("/var/lib/abutron-apex11-6207")
+    if not directory.is_dir() or directory.is_symlink():
+        raise RuntimeError("PRIVATE_ROOT_OUTPUT_DIRECTORY_REQUIRED")
+    st=directory.stat()
+    if st.st_uid!=0 or st.st_mode & 0o077:
+        raise RuntimeError("OUTPUT_DIRECTORY_PERMISSIONS_INVALID")
+    payload=(json.dumps(out,sort_keys=True)+"\n").encode()
+    pending=directory/("last-proposals."+str(os.getpid())+".tmp")
+    fd=os.open(pending,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(pending,directory/"last-proposals.json")
+    finally:
+        if pending.exists(): pending.unlink()
+    print(json.dumps(out,sort_keys=True))
+if __name__=="__main__":
+    try:main()
+    except Exception as e:
+        print(json.dumps({"state":"BLOCKED","reason":str(e),"read_only":True,"orders_submitted":0}))
+        sys.exit(1)

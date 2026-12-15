@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+"""Publish account-scoped, sanitized APEX 1.1 journal metrics to existing private operator directory."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+from datetime import datetime, timezone
+
+VALID = ("6207", "7593", "9244")
+if len(sys.argv) != 2 or sys.argv[1] not in VALID:
+    raise SystemExit("account suffix required")
+suffix = sys.argv[1]
+state = Path("/var/lib/abutron-apex11-" + suffix)
+report = json.loads((state / "account-bound-publisher-latest.json").read_text())
+if report.get("account_suffix") != suffix or report.get("orders_submitted") != 0 or report.get("broker_order_authorized") is not False:
+    raise SystemExit("published shadow journal mismatch")
+conn = sqlite3.connect("file:" + str(state / "account-bound-m5-journal.sqlite3") + "?mode=ro", uri=True, timeout=3)
+try:
+    rows = conn.execute("SELECT symbol, closed_ts, payload FROM decisions ORDER BY closed_ts DESC LIMIT 50").fetchall()
+finally:
+    conn.close()
+seen = set()
+signals = []
+observed = set()
+for symbol, closed_ts, raw in rows:
+    try: p = json.loads(raw)
+    except (TypeError, ValueError): continue
+    if p.get("engine") != "APEX_1_1_0" or p.get("symbol") != symbol: continue
+    if isinstance(p.get("regime"), dict): observed.add("Regime")
+    for signal in p.get("signals", []):
+        if not isinstance(signal, dict): continue
+        agent = str(signal.get("agent", "")).lower()
+        if agent == "trend": observed.add("Trend")
+        if agent in ("meanrev", "mean_reversion"): observed.add("Mean Reversion")
+        if agent == "breakout": observed.add("Breakout")
+    if p.get("target_weight_research_only") is not None: observed.add("Portfolio")
+    if isinstance(p.get("risk_verdict_simulated"), dict): observed.add("Risk")
+    if symbol in seen or len(signals) >= 5: continue
+    seen.add(symbol)
+    side = p.get("status")
+    signals.append({"symbol": str(symbol)[:64],
+                    "direction": side if side in ("BUY","SELL","HOLD") else "UNVERIFIED",
+                    "closed_ts": int(closed_ts)})
+mirror = {
+    "schema": "abutron.apex11.operator_engine_telemetry.v1",
+    "account_suffix": suffix,
+    "checked_utc": report["checked_utc"],
+    "state": report["state"],
+    "source": "APEX11_ACCOUNT_BOUND_NATIVE_M5_JOURNAL",
+    "observed_agents": sorted(observed),
+    "symbols": signals,
+    "order_execution": "NO_BROKER_ORDERS_FROM_PUBLISHER",
+    "orders_submitted": 0,
+    "broker_order_authorized": False,
+}
+destdir=Path("/var/lib/apex/operator-live")
+if not destdir.is_dir() or destdir.is_symlink(): raise SystemExit("operator directory unavailable")
+dest=destdir/("apex11-engine-"+suffix+".json")
+tmp=destdir/("apex11-engine-"+suffix+"."+str(os.getpid())+".tmp")
+fd=os.open(tmp, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+try:
+    with os.fdopen(fd,"w",encoding="utf-8") as f:
+        json.dump(mirror,f,sort_keys=True,separators=(",",":"))
+        f.write("\n")
+        f.flush()
+        os.fchmod(f.fileno(),0o644)
+        os.fsync(f.fileno())
+    os.replace(tmp,dest)
+finally:
+    tmp.unlink(missing_ok=True)

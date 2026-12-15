@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Abutron Deriv-Demo ONLY: private SSH TTY one-shot broker login QA. No order execution.
+Public MT5 enrollment and production vault remain untouched. No passwords in argv/env/logs.
+"""
+from __future__ import annotations
+import getpass,hashlib,os,pathlib,pwd,re,secrets,shutil,stat,subprocess,sys,tempfile,uuid
+from contextlib import suppress,contextmanager
+
+PILOT="abutron_mt5_pilot26"
+ROOT=pathlib.Path("/var/lib/abutron-mt5-pilot-deriv-demo")
+TEMPLATE=pathlib.Path("/opt/abutron/mt5-customer-qa-attestation/TerminalVerifiedV4")
+PREPARED_PREFIX=ROOT/"offline-wineboot-no-credentials-v3"
+EXE_SHA="6df36024dda3bed25abca84be7cb564ff1a0de92b168acbad2f938b48ff4da45"
+ATTEST_SHA="5cd798ba3a22aff7c86f0808d647fd365846fe7e28799d668156d1d3747aa295"
+BROKER="DERIV_BVI"; SERVER="Deriv-Demo"; SYMBOL="EURUSD"
+UNIT_PREFIX="abutron-deriv-demo-qa-"
+SAFE_RESULT=["ABUTRON_MT5_CUSTOMER_AUTH_V2","{nonce}",BROKER,SERVER,"DEMO_BROKER_SESSION_MATCH","NO_BROKER_ORDERS"]
+
+def safehash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+def root_file(path,sha):
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022 or path.is_symlink() or safehash(path)!=sha:
+        raise RuntimeError("UNTRUSTED_TEMPLATE")
+def pilot_home():
+    user=pwd.getpwnam(PILOT)
+    if user.pw_shell!="/usr/sbin/nologin" or user.pw_dir!=str(ROOT):
+        raise RuntimeError("UNEXPECTED_PILOT_IDENTITY")
+    st=ROOT.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=user.pw_uid or st.st_gid!=user.pw_gid or stat.S_IMODE(st.st_mode)!=0o700:
+        raise RuntimeError("PILOT_HOME_PERMISSIONS_INVALID")
+    for folder in (TEMPLATE,TEMPLATE/"MQL5",TEMPLATE/"MQL5"/"Scripts",TEMPLATE/"config"):
+        s=folder.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or folder.is_symlink():
+            raise RuntimeError("UNTRUSTED_TEMPLATE_DIRECTORY")
+    root_file(TEMPLATE/"terminal64.exe",EXE_SHA)
+    root_file(TEMPLATE/"MQL5"/"Scripts"/"AbutronMT5CustomerIdentityV3.ex5",ATTEST_SHA)
+    if not PREPARED_PREFIX.is_dir() or PREPARED_PREFIX.is_symlink() or PREPARED_PREFIX.stat().st_uid!=user.pw_uid:
+        raise RuntimeError("ISOLATED_WINE_PREFIX_NOT_PREPARED")
+    for name in ("system.reg","user.reg"):
+        if not (PREPARED_PREFIX/name).is_file():raise RuntimeError("ISOLATED_WINE_PREFIX_NOT_PREPARED")
+    return user
+def valid_credentials(login,password):
+    if not re.fullmatch(r"[0-9]{3,20}",login):raise RuntimeError("INVALID_DEMO_LOGIN_ID")
+    if not isinstance(password,str) or not 1<=len(password)<=512 or any(c in password for c in "\r\n\x00"):
+        raise RuntimeError("INVALID_DEMO_PASSWORD")
+def write_private(p,text,uid,gid):
+    fd=os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    try:
+        os.fchown(fd,uid,gid)
+        with os.fdopen(fd,"w",encoding="utf-8") as fp:
+            fp.write(text);fp.flush();os.fsync(fp.fileno())
+    except BaseException:
+        with suppress(OSError):os.close(fd)
+        raise
+
+@contextmanager
+def prefix_custody(mode):
+    # On a real login, destroy the used account-specific Wine prefix after cgroup quiescence.
+    try:
+        yield
+    finally:
+        if mode=="--demo-login":
+            if subprocess.run(["/usr/bin/pgrep","-u",PILOT],stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode==0:
+                raise RuntimeError("PILOT_PROCESS_SURVIVED_NO_PREFIX_ERASE")
+            if PREPARED_PREFIX.is_symlink() or PREPARED_PREFIX.parent!=ROOT:
+                raise RuntimeError("PREFIX_DELETE_TARGET_UNTRUSTED")
+            shutil.rmtree(PREPARED_PREFIX)
+            print("DEDICATED_DEMO_WINE_PREFIX_REMOVED",flush=True)
+
+def execute(mode,login,password,symbol):
+    if os.geteuid()!=0:raise RuntimeError("SUDO_ROOT_REQUIRED")
+    user=pilot_home()
+    if subprocess.run(["/usr/bin/pgrep","-u",PILOT],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+        raise RuntimeError("PILOT_UID_NOT_QUIESCED")
+    valid_credentials(login,password)
+    if not re.fullmatch(r"[A-Za-z0-9._ -]{2,64}",symbol):
+        raise RuntimeError("INVALID_DEMO_SYMBOL")
+    nonce=secrets.token_hex(16)
+    unit=UNIT_PREFIX+uuid.uuid4().hex[:12]+".service"
+    # Entire disposable path is in a separate, nonlogin per-pilot UID.
+    with tempfile.TemporaryDirectory(prefix="private-qa-",dir=ROOT) as directory, \
+         tempfile.TemporaryDirectory(prefix="abutron-mt5-pass-",dir="/dev/shm") as protected, \
+         prefix_custody(mode):
+        home=pathlib.Path(directory)
+        os.chown(home,user.pw_uid,user.pw_gid);home.chmod(0o700)
+        volatile=pathlib.Path(protected)
+        os.chown(volatile,user.pw_uid,user.pw_gid);volatile.chmod(0o700)
+        term=home/"Terminal"
+        shutil.copytree(TEMPLATE,term,symlinks=False)
+        if any(p.is_symlink() for p in term.rglob("*")):raise RuntimeError("UNSAFE_TEMPLATE_SYMLINK")
+        for base,folders,files in os.walk(term):
+            os.chown(base,user.pw_uid,user.pw_gid)
+            os.chmod(base,0o700)
+            for name in files:
+                f=pathlib.Path(base)/name
+                os.chown(f,user.pw_uid,user.pw_gid)
+                f.chmod(0o500 if name=="terminal64.exe" else 0o400)
+        filedir=term/"MQL5"/"Files"
+        filedir.mkdir(mode=0o700);os.chown(filedir,user.pw_uid,user.pw_gid)
+        challenge=filedir/"ABUTRON_MT5_CUSTOMER_CHALLENGE_V2.txt"
+        challenge_txt="\r\n".join(("ABUTRON_MT5_CUSTOMER_V2",nonce,BROKER,login,SERVER,""))
+        write_private(challenge,challenge_txt,user.pw_uid,user.pw_gid)
+        conf=volatile/"connect.ini"
+        config="[Common]\nLogin="+login+"\nServer="+SERVER+"\nPassword="<REDACTED>"\nKeepPrivate=0\nNewsEnable=0\nProxyEnable=0\n[Experts]\nEnabled=1\nAllowLiveTrading=0\nAllowDllImport=0\n[StartUp]\nScript=AbutronMT5CustomerIdentityV3\nSymbol="+symbol+"\nPeriod=M5\nShutdownTerminal=1\n"
+        write_private(conf,config,user.pw_uid,user.pw_gid)
+        config="" # Do not retain unnecessary duplicate plaintext after file write.
+        props=[
+          "User="+PILOT,"Group="+PILOT,"PrivateNetwork="+("yes" if mode=="--offline-dry-run" else "no"),
+          "NoNewPrivileges=yes","ProtectHome=yes","ProtectSystem=strict","PrivateTmp=yes",
+          "ProtectKernelModules=yes","ProtectKernelTunables=yes","ProtectControlGroups=yes",
+          "KillMode=control-group","RuntimeMaxSec="+("40s" if mode=="--offline-dry-run" else "100s"),
+          "UMask=0077","ReadWritePaths="+str(ROOT),"ReadWritePaths="+str(volatile),
+          "WorkingDirectory="+str(term),
+        ]
+        arg=["/usr/bin/systemd-run","--quiet","--wait","--collect","--unit="+unit]
+        for item in props:arg.append("--property="+item)
+        arg+=["--setenv=HOME="+str(home),"--setenv=WINEPREFIX="+str(PREPARED_PREFIX),
+              "--setenv=WINEDEBUG=-all"]
+        arg+=["/usr/bin/timeout","--signal=TERM","--kill-after=3s",("30s" if mode=="--offline-dry-run" else "85s"),
+              "/usr/bin/xvfb-run","-a","/opt/abutron/mt5-verifier-runtime/bin/wine",
+              str(term/"terminal64.exe"),"/portable","/config:Z:"+str(conf).replace("/","\\")]
+        # subprocess argv contains ONLY ephemeral config FILE PATH (never credential values).
+        print("ISOLATED_DEMO_PILOT_START | MODE="+("OFFLINE" if mode=="--offline-dry-run" else "AUTHORIZED_DEMO"),flush=True)
+        try:
+            result=subprocess.run(arg,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL,check=False,timeout=110)
+        finally:
+            # Force cgroup quiesce, even if process timeout or systemd-run failed.
+            subprocess.run(["/usr/bin/systemctl","stop",unit],stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL,check=False,timeout=12)
+        if subprocess.run(["/usr/bin/pgrep","-u",PILOT],stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode==0:
+            raise RuntimeError("WINE_PROCESS_SURVIVED_STOP")
+        expected=SAFE_RESULT.copy()
+        expected[1]=nonce
+        evidence=filedir/("ABUTRON_MT5_CUSTOMER_RESULT_"+nonce+".txt")
+        if mode=="--offline-dry-run":
+            if evidence.exists():raise RuntimeError("OFFLINE_PROOF_UNEXPECTED")
+            statusfile=filedir/("ABUTRON_MT5_CUSTOMER_STATUS_"+nonce+".txt")
+            if statusfile.is_file():
+                lines=statusfile.read_text(encoding="ascii").replace("\r","").splitlines()
+                if lines not in (["ABUTRON_MT5V3_STATUS","VERIFIER_SCRIPT_STARTED"],
+                                 ["ABUTRON_MT5V3_STATUS","DEMO_IDENTITY_NOT_ATTESTED"]):
+                    raise RuntimeError("V3_OFFLINE_STATUS_NOT_ALLOWLISTED")
+                print("OFFLINE_V3_STATUS="+lines[1],flush=True)
+            else:
+                print("OFFLINE_V3_STATUS=NO_SCRIPT_STARTUP_PROOF",flush=True)
+            logfile=term/"logs"
+            found=False
+            if logfile.is_dir():
+                for p in logfile.glob("*.log"):
+                    raw=p.read_bytes()
+                    data=raw.decode("utf-16-le","replace") if raw.count(bytes((0,)))>len(raw)//8 else raw.decode("utf-8","replace")
+                    if "script AbutronMT5CustomerIdentityV3" in data and "loaded successfully" in data:
+                        found=True
+            print("OFFLINE_VERIFIER_SCRIPT_LOADED="+str(found),flush=True)
+            print("OFFLINE_TERMINAL_EXIT="+str(result.returncode)+" BROKER_AUTHENTICATED=False",flush=True)
+            return False
+        if not evidence.is_file() or evidence.is_symlink() or evidence.stat().st_size>300:
+            status=filedir/("ABUTRON_MT5_CUSTOMER_STATUS_"+nonce+".txt")
+            if status.is_file() and not status.is_symlink() and status.stat().st_size<200:
+                fields=status.read_text(encoding="ascii").replace("\r","").splitlines()
+                if fields==["ABUTRON_MT5V3_STATUS","DEMO_IDENTITY_NOT_ATTESTED"]:
+                    raise RuntimeError("GENUINE_DEMO_LOGIN_NOT_ATTESTED")
+                if fields==["ABUTRON_MT5V3_STATUS","VERIFIER_SCRIPT_STARTED"]:
+                    raise RuntimeError("VERIFIER_STARTED_NO_FINAL_BROKER_PROOF")
+            logs=term/"logs"
+            session_summary=""
+            if logs.is_dir():
+                for p in logs.glob("*.log"):
+                    raw=p.read_bytes()
+                    t=raw.decode("utf-16-le","replace") if raw.count(bytes((0,)))>len(raw)//8 else raw.decode("utf-8","replace")
+                    session_summary+=t[-12000:]
+            if "script AbutronMT5CustomerIdentityV3" in session_summary and "loaded successfully" in session_summary:
+                raise RuntimeError("SCRIPT_LOADED_NO_NATIVE_DEMO_PROOF")
+            if "successfully initialized from start config" in session_summary:
+                raise RuntimeError("CONFIG_LOADED_SCRIPT_NOT_STARTED")
+            raise RuntimeError("NO_GENUINE_NATIVE_DEMO_PROOF")
+        actual=evidence.read_text(encoding="ascii").replace("\r","").splitlines()
+        if actual!=expected:raise RuntimeError("BROKER_DEMO_ATTESTATION_MISMATCH")
+        print("BROKER_DEMO_ATTESTATION_MATCHED | NO_ORDER_SCRIPT | CUSTOMER_LINK_STILL_LOCKED",flush=True)
+        return True
+
+def main():
+    if len(sys.argv)!=2 or sys.argv[1] not in ("--offline-dry-run","--demo-login"):
+        print("Usage: sudo /usr/local/sbin/abutron-deriv-demo-qa-v4 --offline-dry-run OR --demo-login")
+        raise SystemExit(2)
+    mode=sys.argv[1]
+    if mode=="--demo-login":
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise RuntimeError("INTERACTIVE_TRUSTED_SSH_TTY_REQUIRED")
+        print("DEMO ONLY. A trading password has broker trade authority; this pilot submits NO ORDERS.")
+        print("Never enter passwords via chat, commands, arguments or web portal.")
+        agree=input("Type exactly AUTHORIZE DERIV DEMO TEST to continue: ")
+        if agree!="AUTHORIZE DERIV DEMO TEST":raise RuntimeError("OWNER_AUTHORIZATION_NOT_CONFIRMED")
+        symbol=input("Exact second-DEMO Market Watch symbol (default EURUSD): ").strip() or SYMBOL
+        account=getpass.getpass("Second Deriv DEMO MT5 login number (hidden): ")
+        passwd=getpass.getpass("Second Deriv DEMO MT5 trading password (hidden): ")
+    else:
+        account="999991234"
+        passwd="FIXTURE_ONLY_NOT_REAL"
+        symbol=SYMBOL
+    try:
+        worked=execute(mode,account,passwd,symbol)
+        if mode=="--offline-dry-run":
+            print("OFFLINE_ISOLATION_AND_CLEANUP_FINISHED")
+        elif worked:
+            print("DEMO_PILOT_COMPLETE_PLEASE_ROTATE_TRADING_PASSWORD_AFTER_REVIEW")
+    finally:
+        passwd=None;account=None
+
+if __name__=="__main__":
+    try:main()
+    except (Exception,KeyboardInterrupt) as error:
+        # Exceptions are known codes or type names only: never emit secret values/stack traces.
+        code=str(error)
+        if code not in {
+          "SUDO_ROOT_REQUIRED","UNEXPECTED_PILOT_IDENTITY","PILOT_HOME_PERMISSIONS_INVALID",
+          "UNTRUSTED_TEMPLATE_DIRECTORY","UNTRUSTED_TEMPLATE","PILOT_UID_NOT_QUIESCED",
+          "INVALID_DEMO_LOGIN_ID","INVALID_DEMO_PASSWORD","INVALID_DEMO_SYMBOL","UNSAFE_TEMPLATE_SYMLINK",
+          "WINE_PROCESS_SURVIVED_STOP","OFFLINE_PROOF_UNEXPECTED","NO_GENUINE_NATIVE_DEMO_PROOF",
+          "GENUINE_DEMO_LOGIN_NOT_ATTESTED","VERIFIER_STARTED_NO_FINAL_BROKER_PROOF",
+          "SCRIPT_LOADED_NO_NATIVE_DEMO_PROOF","CONFIG_LOADED_SCRIPT_NOT_STARTED",
+          "BROKER_DEMO_ATTESTATION_MISMATCH","INTERACTIVE_TRUSTED_SSH_TTY_REQUIRED",
+          "OWNER_AUTHORIZATION_NOT_CONFIRMED","ISOLATED_WINE_PREFIX_NOT_PREPARED",
+          "PILOT_PROCESS_SURVIVED_NO_PREFIX_ERASE","PREFIX_DELETE_TARGET_UNTRUSTED",
+        }:code="PILOT_ABORTED_ASK_FOR_ENGINEERING_REVIEW"
+        print("DEMO_PILOT_FAIL_CLOSED: "+code,file=sys.stderr)
+        raise SystemExit(1)

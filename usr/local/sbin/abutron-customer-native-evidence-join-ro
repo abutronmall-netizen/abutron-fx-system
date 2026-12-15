@@ -1,0 +1,186 @@
+#!/usr/bin/python3
+"""Evidence-only join: customer-wide inventory + independent Deriv MT5 DEMO proof.
+
+Never edits existing risk supervisor, CRM, MT5, or order authority.
+It does not turn read-only evidence into a trading approval.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+import time
+
+DB=Path('/var/lib/apex-signup/accounts.sqlite3')
+RISK=Path('/var/lib/abutron-v4-broker-crm-supervisor-6207/customer-wide-risk-evidence.json')
+NATIVE=Path('/var/lib/abutron-deriv-multi-native-reconciliation/latest.json')
+DEST=Path('/var/lib/abutron-customer-native-evidence-join')
+EXPECTED=frozenset({'6207','7593','9244'})
+NATIVE_SCHEMA='abutron.deriv.three_demo.native_dualproof.readonly.v1'
+RISK_SCHEMA='abutron.customer_wide.native_exposure.fail_closed.v1'
+
+def trusted_json(path, now, max_age=95, maximum=250000):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('UNTRUSTED_EVIDENCE_FILE')
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        before=os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid!=0
+            or before.st_nlink!=1 or before.st_mode & 0o022
+            or not 10 <= before.st_size <= maximum
+            or not 0 <= now-before.st_mtime <= max_age):
+            raise ValueError('STALE_OR_UNTRUSTED_EVIDENCE')
+        raw=os.read(fd,maximum+1)
+        after=os.fstat(fd)
+        if len(raw)!=before.st_size or (before.st_ino,before.st_mtime_ns,before.st_size)!=(after.st_ino,after.st_mtime_ns,after.st_size):
+            raise ValueError('INCONSISTENT_EVIDENCE_READ')
+    finally: os.close(fd)
+    return json.loads(raw)
+
+def evaluate(risk,native,crm,now):
+    if risk.get('schema')!=RISK_SCHEMA or risk.get('status')!='BLOCKED_INCOMPLETE_EXPOSURE' or risk.get('customer_wide_risk_certified') is not False:
+        raise ValueError('UNKNOWN_RISK_SOURCE_CONTRACT')
+    if (native.get('schema')!=NATIVE_SCHEMA or native.get('all_verified') is not True
+        or native.get('execution_authorized') is not False
+        or native.get('customer_wide_risk_certified') is not False
+        or native.get('complete_historical_reconciliation') is not False
+        or native.get('orders_submitted')!=0
+        or not isinstance(native.get('accounts'),list) or len(native['accounts'])!=3):
+        raise ValueError('INVALID_INDEPENDENT_NATIVE_EVIDENCE')
+    stamp=datetime.fromisoformat(native['generated_utc'])
+    if stamp.utcoffset() is None or not -3<=now-stamp.timestamp()<95:
+        raise ValueError('NATIVE_EVIDENCE_GENERATION_STALE')
+    by_suffix={}
+    for account in native['accounts']:
+        suffix=account.get('account_suffix')
+        if suffix not in EXPECTED or suffix in by_suffix:
+            raise ValueError('AMBIGUOUS_NATIVE_DEMO_ACCOUNT')
+        positions=account.get('positions')
+        expected_exposure=('ZERO_DUAL_NATIVE_PROOF' if positions==0
+                           else 'PROTECTED_NATIVE_POSITIONS_DUAL_PROOF')
+        if (account.get('state')!='VERIFIED_READONLY'
+            or type(positions) is not int or positions<0
+            or account.get('current_exposure')!=expected_exposure
+            or account.get('pending_orders')!=0
+            or account.get('window_complete') is not False
+            or account.get('broker_execution_authorized') is not False
+            or type(account.get('matched_position_ids')) is not int
+            or account['matched_position_ids']<=0):
+            raise ValueError('INDEPENDENT_NATIVE_EXPOSURE_PROOF_INVALID')
+        by_suffix[suffix]=account
+    records=[]
+    for suffix in sorted(EXPECTED):
+        matches=[row for row in crm if row['broker']=='Deriv' and row['mode']=='DEMO'
+                 and str(row['account_reference']).endswith(suffix)]
+        if len(matches)!=1 or matches[0]['status']!='CONNECTED':
+            raise ValueError('CRM_NATIVE_ACCOUNT_NOT_CURRENT')
+        row=matches[0]
+        owner_key=hashlib.sha256(row['owner'].encode()).hexdigest()[:12]
+        group=risk['owners'].get(owner_key)
+        if not isinstance(group,dict):
+            raise ValueError('OWNER_NOT_PRESENT_IN_RISK_INVENTORY')
+        evidence=[item for item in group['connections']
+                  if item.get('id_suffix')==row['id'][-6:] and
+                  item.get('account_masked')=='••••'+suffix and
+                  item.get('environment')=='DEMO' and item.get('broker')=='Deriv']
+        if len(evidence)!=1 or evidence[0].get('connection_status')!='CONNECTED':
+            raise ValueError('OWNER_CRM_RISK_BINDING_INVALID')
+        entry=evidence[0]
+        account=by_suffix[suffix]
+        positions=account['positions']
+        required_status=('ZERO_EXPOSURE_DUAL_NATIVE_VERIFIED' if positions==0
+                         else 'PROTECTED_NATIVE_DUAL_VERIFIED')
+        if entry.get('broker_position_reconciliation_status')!=required_status:
+            raise ValueError('DERIV_NATIVE_RISK_READER_HAS_NOT_ATTESTED_PROOF')
+        current=entry.get('snapshot',{})
+        risk_usd=entry.get('current_open_stop_risk_usd')
+        snap_risk=current.get('open_position_usd_stop_risk')
+        import math
+        if (type(risk_usd) not in (int,float) or
+            type(snap_risk) not in (int,float) or
+            not math.isfinite(risk_usd) or not math.isfinite(snap_risk) or
+            risk_usd<0 or abs(risk_usd-snap_risk)>0.01 or
+            (positions==0 and risk_usd!=0) or
+            # Fully protected open positions may have USD loss-at-stop == 0
+            # after broker-verified trailing to breakeven or better.
+            (positions>0 and current.get('all_current_positions_sl_tp_usd_risk_verified') is not True)):
+            raise ValueError('DERIV_PROTECTED_USD_STOP_RISK_UNVERIFIED')
+        if (current.get('source')!='AUTHENTICATED_INDEPENDENT_DUAL_NATIVE_DEMO_PROOF' or
+            current.get('positions_count')!=positions or current.get('pending_orders_count')!=0 or
+            current.get('all_current_position_counts_verified') is not True or
+            current.get('execution_authorized') is not False):
+            raise ValueError('DERIV_RISK_READER_NATIVE_PROVENANCE_MISMATCH')
+        records.append({
+            'account_suffix':suffix,
+            'owner_hash_prefix':owner_key,
+            'connection_suffix':row['id'][-6:],
+            'observed_positions':positions,
+            'observed_pending_orders':0,
+            'observed_open_stop_risk_usd':risk_usd,
+            'matched_position_ids_in_export':account['matched_position_ids'],
+            'native_deals_in_export':account['native_deals_in_export_window'],
+            'current_zero_exposure_verified':positions==0,
+            'current_protected_open_exposure_verified':positions>0,
+            'full_historical_exit_ledger_certified':False,
+            'broker_ack_certified':False})
+    originally_unknown=risk.get('unknown_connected_position_sets')
+    if type(originally_unknown) is not int or originally_unknown<0:
+        raise ValueError('UNKNOWN_COUNTER_NOT_RECONCILABLE')
+    result={
+        'schema':'abutron.customer_risk.independent_deriv_join.readonly.v1',
+        'checked_utc':datetime.fromtimestamp(now,timezone.utc).isoformat(),
+        'risk_supervisor_state':risk['status'],
+        'reported_unknown_connected_sets':originally_unknown,
+        'native_deriv_zero_exposure_sets_verified':sum(1 for r in records if r['current_zero_exposure_verified']),
+        'native_deriv_protected_exposure_sets_verified':sum(1 for r in records if r['current_protected_open_exposure_verified']),
+        'remaining_unverified_connected_sets':originally_unknown,
+        'accounts':sorted(records,key=lambda r:r['account_suffix']),
+        'risk_supervisor_report_modified':False,
+        'crm_modified':False,
+        'broker_orders_submitted':0,
+        'effective_order_authority':False,
+        'customer_wide_risk_certified':False,
+        'live_trading_authorized':False,
+        'authoritative_supervisor_integration_complete':False,
+        'status':'EVIDENCE_JOIN_VERIFIED_NO_AUTHORITY',
+    }
+    return result
+
+def inspect(now=None,*,risk=None,native=None,crm=None):
+    now=time.time() if now is None else float(now)
+    if risk is None: risk=trusted_json(RISK,now)
+    if native is None: native=trusted_json(NATIVE,now)
+    if crm is None:
+        with sqlite3.connect('file:'+str(DB)+'?mode=ro',uri=True,timeout=6) as db:
+            db.execute('PRAGMA query_only=ON')
+            rows=db.execute("""SELECT id,account_id,broker,environment,account_reference,status
+               FROM apex_mt5_connections""").fetchall()
+        crm=[dict(zip(('id','owner','broker','mode','account_reference','status'),row)) for row in rows]
+    return evaluate(risk,native,crm,now)
+
+def main():
+    if os.geteuid()!=0 or not DEST.is_dir() or DEST.is_symlink() or DEST.stat().st_uid!=0:
+        raise ValueError('TRUSTED_READONLY_REPORT_DEST_REQUIRED')
+    data=inspect()
+    path=DEST/('.next-'+str(os.getpid())+'.json')
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,'w') as stream:
+            json.dump(data,stream,sort_keys=True,separators=(',',':'),allow_nan=False)
+            stream.write('\n');stream.flush();os.fsync(stream.fileno())
+        os.replace(path,DEST/'latest.json')
+    finally:
+        path.unlink(missing_ok=True)
+    print(json.dumps({'status':data['status'],
+      'native_verified':data['native_deriv_zero_exposure_sets_verified'],
+      'remaining_unknown':data['remaining_unverified_connected_sets'],
+      'risk_authorized':False,'orders':0}))
+
+if __name__=='__main__':
+    sys.exit(main())

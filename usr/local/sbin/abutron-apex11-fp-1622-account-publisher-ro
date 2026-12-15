@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""APEX 1.1 account-bound FP DEMO M5 publication using the existing native feed and engine. No order transport."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+import time
+from datetime import datetime, timezone
+
+PKG = '/opt/abutron-apex11-staging/native-v4-guarded-20261108'
+sys.path.insert(0, PKG)
+from abutron_replacement.fp_partial_native import read_fp_partial_or_complete_m5
+from abutron_replacement.account_bound_publisher import DecisionJournal, publish_native_m5
+
+ACCOUNT = {'1622': '14eef404262094655b2040c8ced86a53'}
+
+AGENTS = ('Regime','Trend','Mean Reversion','Breakout','Portfolio','Risk')
+OP = Path('/var/lib/apex/operator-live')
+
+def exact_identity(suffix):
+    cid = ACCOUNT[suffix]
+    c = sqlite3.connect('file:/var/lib/apex-signup/accounts.sqlite3?mode=ro', uri=True)
+    try:
+        c.execute('PRAGMA query_only=ON')
+        rows = c.execute("""SELECT x.account_id,x.account_reference,x.broker_server,x.environment,
+                                    x.status,a.status FROM apex_mt5_connections x
+                            JOIN accounts a ON a.id=x.account_id WHERE x.id=? AND x.broker='FP Markets'""",
+                         (cid,)).fetchall()
+    finally: c.close()
+    if len(rows)!=1: raise RuntimeError('FP_CRM_BINDING_MISSING')
+    owner, login, server, mode, status, account_status = rows[0]
+    if not (isinstance(owner,str) and len(owner)==32 and isinstance(login,str)
+            and login.endswith(suffix) and login.isdigit() and
+            server=='FPMarketsSC-Demo' and mode=='DEMO' and status=='CONNECTED'
+            and account_status=='approved'):
+        raise RuntimeError('FP_CRM_ACCOUNT_OWNER_MISMATCH')
+    hpath=Path('/var/lib/private/abutron-client-mt5-'+cid+'/worker-health.json')
+    if hpath.is_symlink() or not hpath.is_file() or not 0<=time.time()-hpath.stat().st_mtime<=30:
+        raise RuntimeError('FP_MT5_WORKER_NOT_CURRENT')
+    h=json.loads(hpath.read_text())
+    if (h.get('id')!=cid or h.get('broker')!='FP Markets' or
+        h.get('mode')!='DEMO' or h.get('server')!=server or
+        h.get('status')!='CONNECTED' or h.get('heartbeat_fresh') is not True):
+        raise RuntimeError('FP_NATIVE_WORKER_IDENTITY_MISMATCH')
+    src=Path('/var/lib/abutron-fpmarkets-feed/market/'+cid+'.json')
+    if not src.is_file():
+        src=Path('/var/lib/abutron-fpmarkets-feed/partial/'+cid+'.json')
+    if src.is_symlink() or not src.is_file() or src.stat().st_uid!=0 or src.stat().st_mode & 0o022:
+        raise RuntimeError('FP_NATIVE_PUBLISHER_PERMISSIONS')
+    return cid, owner, src
+
+def manifest_from_native(suffix, cid, src, feed):
+    d=json.loads(src.read_text())
+    if (d.get('connection_id')!=cid or d.get('source') not in ('FP Markets DEMO MT5', 'FP Markets DEMO MT5 native')
+        or d.get('account_mode')!='DEMO' or d.get('execution_enabled') is not False
+        or d.get('orders_submitted')!=0):
+        raise RuntimeError('FP_PUBLISHED_ACCOUNT_MISMATCH')
+    result={}
+    for symbol in sorted(feed):
+        m=d['mapping'][symbol]; q=d['quotes'][symbol]
+        digits=m.get('digits')
+        bid,ask=float(q['bid']),float(q['ask'])
+        if not isinstance(digits,int) or not 0<=digits<=10 or not (0<bid<=ask):
+            raise RuntimeError('FP_NATIVE_INSTRUMENT_FIELDS_INVALID')
+        result[symbol]=dict(symbol=symbol,broker='fp_markets',asset_class='fx_index',
+            tick_size=10.0**(-digits),
+            spread_bps=round((ask-bid)/((ask+bid)/2)*1e4,6),
+            commission_bps=0.0,annual_vol=0.75,max_weight=0.2,timeframe_seconds=300)
+    return result
+
+def evidence_agents(proposal):
+    out=set()
+    if isinstance(proposal.get('regime'),dict):out.add('Regime')
+    for sig in proposal.get('signals',[]):
+        if not isinstance(sig,dict):continue
+        name=str(sig.get('agent','')).lower()
+        if name=='trend':out.add('Trend')
+        if name in ('meanrev','mean_reversion'):out.add('Mean Reversion')
+        if name=='breakout':out.add('Breakout')
+    if proposal.get('target_weight_research_only') is not None:out.add('Portfolio')
+    if isinstance(proposal.get('risk_verdict_simulated'),dict):out.add('Risk')
+    return out
+
+def atomic_json(path,payload,mode=0o600):
+    temp=path.with_name(path.name+'.'+str(os.getpid())+'.tmp')
+    fd=os.open(temp, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            json.dump(payload,f,sort_keys=True,separators=(',',':'),allow_nan=False)
+            f.write('\n');f.flush();os.fchmod(f.fileno(),mode);os.fsync(f.fileno())
+        os.replace(temp,path)
+    finally:temp.unlink(missing_ok=True)
+
+def run(suffix,probe=False):
+    cid,owner,src=exact_identity(suffix)
+    feed=read_fp_partial_or_complete_m5(path=src,connection_id=cid)
+    # A partial broker feed can retain old M5 bars for symbols whose
+    # current bars have stopped. Keep only candles meeting APEX's own
+    # unchanged 600-second native close freshness contract.
+    at=time.time()
+    feed={symbol:bars for symbol,bars in feed.items()
+          if bars.bars and -2<=at-float(bars.bars[-1]['ts'])<=600}
+    if not feed:raise RuntimeError('FP_NO_FRESH_NATIVE_M5_SYMBOLS')
+    out=Path('/var/lib/abutron-apex11-fp-'+suffix)
+    manifest_path=out/'research-instrument-baseline.json'
+    if not probe and manifest_path.exists():
+        if manifest_path.is_symlink():raise RuntimeError('FP_BASELINE_MANIFEST_UNTRUSTED')
+        manifest=json.loads(manifest_path.read_text())
+        approved={'XAUUSD','BTCUSD','EURUSD','GBPUSD','USDJPY','AUDUSD',
+                  'US100','US30','SP500','GER40','USOIL','USDCHF','NZDUSD'}
+        if (not isinstance(manifest,dict) or not set(manifest).issubset(approved)
+            or not set(feed).issubset(approved)
+            or any(not isinstance(v,dict) or v.get('broker')!='fp_markets'
+                   or v.get('symbol')!=key for key,v in manifest.items())):
+            raise RuntimeError('FP_BASELINE_MANIFEST_CHANGED')
+        # Only extend the static research manifest from a freshly authenticated
+        # broker-native instrument quote. Existing baselines are NEVER replaced.
+        missing=set(feed)-set(manifest)
+        if missing:
+            added=manifest_from_native(suffix,cid,src,{key:feed[key] for key in missing})
+            if set(added)!=missing:raise RuntimeError('FP_NEW_NATIVE_INSTRUMENT_UNVERIFIED')
+            manifest={**manifest,**added}
+            atomic_json(manifest_path,manifest)
+    else:
+        manifest=manifest_from_native(suffix,cid,src,feed)
+        if not probe:atomic_json(manifest_path,manifest)
+    now=datetime.now(timezone.utc)
+    journal=None if probe else DecisionJournal(out/'account-bound-m5-journal.sqlite3')
+    symbols=[];observed=set(); publications=[]
+    for symbol in sorted(feed):
+        # Existing APEX engine and journal. Research assumptions are not real execution costs.
+        if probe:
+            from abutron_replacement.bridge import AbutronApex11SignalBridge
+            engine=AbutronApex11SignalBridge([manifest[symbol]])
+            proposal=None
+            for bar in feed[symbol].bars:
+                proposal=engine.on_closed_candle(bar,observed_at=now.timestamp())
+            state='PROBE_ONLY'
+        else:
+            publication=publish_native_m5(feed=feed[symbol], instrument=manifest[symbol],
+                customer_id=owner,account_id=cid,journal=journal,now=now,
+                supervisor_attested=True)
+            if publication.broker_order_authorized or publication.orders_submitted:
+                raise RuntimeError('FP_APEX_RESEARCH_ORDER_AUTHORITY_INVALID')
+            proposal=publication.proposal or journal.read(publication.publication_id)
+            state=publication.status
+        if proposal is None or proposal.get('order') is not None:
+            raise RuntimeError('FP_APEX_DECISION_OUTPUT_INVALID')
+        observed.update(evidence_agents(proposal))
+        direction=proposal.get('status')
+        symbols.append(dict(symbol=symbol, direction=direction if direction in ('BUY','SELL','HOLD') else 'UNVERIFIED',
+                            closed_ts=int(feed[symbol].bars[-1]['ts'])))
+        publications.append({'symbol':symbol,'status':state})
+    result=dict(schema='abutron.apex11.fp.account_bound_publications.readonly.v1',
+                account_suffix=suffix,checked_utc=now.isoformat(),
+                state='ACCOUNT_BOUND_FP_M5_SHADOW_JOURNALED',
+                source='EXISTING_FP_NATIVE_DEMO_WORKER_AND_M5',publications=publications,
+                cost_manifest_source='STATIC_NATIVE_QUOTE_BASELINE_RESEARCH_ASSUMPTIONS',
+                broker_order_authorized=False,orders_submitted=0,crm_modified=False,
+                native_requests_queued=0,live_execution_enabled=False)
+    mirror=dict(schema='abutron.apex11.operator_engine_telemetry.v1',
+                account_suffix=suffix,broker='FP Markets',environment='DEMO',
+                checked_utc=now.isoformat(), state=result['state'],
+                source='APEX11_ACCOUNT_BOUND_FP_NATIVE_M5_JOURNAL',
+                observed_agents=sorted(observed),symbols=symbols,
+                order_execution='NO_BROKER_ORDERS_FROM_PUBLISHER',
+                orders_submitted=0,broker_order_authorized=False)
+    if not probe:
+        atomic_json(out/'account-bound-publisher-latest.json',result)
+        atomic_json(OP/('apex11-engine-'+suffix+'.json'),mirror,mode=0o644)
+    return {'account_suffix':suffix,'state':'PROBE_ONLY' if probe else result['state'],
+            'symbol_count':len(symbols),'agent_components_observed':len(observed),
+            'research_orders':0,'directions':{s['symbol']:s['direction'] for s in symbols}}
+
+if __name__=='__main__':
+    if len(sys.argv) not in (2,3) or sys.argv[1] not in ACCOUNT or (len(sys.argv)==3 and sys.argv[2]!='--probe'):
+        raise SystemExit('Usage: script 1622 [--probe]')
+    print(json.dumps(run(sys.argv[1],probe=len(sys.argv)==3),sort_keys=True))
