@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON DEMO 6207 independently verified ORIGINAL native no-send OrderCheck archival
+After=local-fs.target
+ConditionPathExists=/var/lib/abutron-mcp/abutron-apex11-6207-native-ordercheck-archive-ro.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /var/lib/abutron-mcp/abutron-apex11-6207-native-ordercheck-archive-ro.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-apex11-6207/native-check-archive
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=160M
+TasksMax=12
+TimeoutStartSec=12s
+StandardOutput=journal
+StandardError=journal

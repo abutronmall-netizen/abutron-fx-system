@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh independent DEMO 6207 native OrderCheck-only evidence
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-apex11-6207-native-ordercheck-audit-ro.service
+
+[Install]
+WantedBy=timers.target

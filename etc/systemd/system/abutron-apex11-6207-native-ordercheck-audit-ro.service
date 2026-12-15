@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON 6207 independent native OrderCheck-only receipt audit (NO OrderSend)
+After=local-fs.target
+ConditionPathExists=/var/lib/abutron-mcp/abutron-apex11-6207-native-ordercheck-audit-ro.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /var/lib/abutron-mcp/abutron-apex11-6207-native-ordercheck-audit-ro.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-apex11-6207
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=100M
+TasksMax=15
+TimeoutStartSec=15s
+StandardOutput=journal
+StandardError=journal

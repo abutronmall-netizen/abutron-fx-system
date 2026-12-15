@@ -1,0 +1,12 @@
+[Unit]
+Description=Preserve original broker-native DEMO 6207 no-send OrderCheck receipts before expiry
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-apex11-6207-native-ordercheck-archive-ro.service
+
+[Install]
+WantedBy=timers.target
