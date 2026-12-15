@@ -1,0 +1,11 @@
+{
+  "schema": "abutron.optionc.activation.v2",
+  "demo_only": true,
+  "fpmarkets_enabled": true,
+  "fp_enabled": false,
+  "fpmarkets_connection_allowlist": [
+    "14eef404262094655b2040c8ced86a53"
+  ],
+  "risk_budget_pct_per_trade": 0.1,
+  "portfolio_ceiling_pct": 20
+}

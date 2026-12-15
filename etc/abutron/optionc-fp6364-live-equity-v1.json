@@ -1,0 +1,23 @@
+{
+  "account_currency": "<REDACTED>",
+  "account_reference": "<REDACTED>",
+  "authorization_scope": "<REDACTED>",
+  "authorized_at_utc": "<REDACTED>",
+  "auto_raise_risk_percentage": false,
+  "auto_scale_amount_with_equity": true,
+  "broker": "FP Markets",
+  "broker_server": "FPMarketsSC-Live",
+  "connection_id": "774a1ee0f<num>efed3a<num>e10",
+  "environment": "LIVE",
+  "equity_source": "fresh authenticated broker-native AccountInfoDouble(ACCOUNT_EQUITY)",
+  "execution_enabled": false,
+  "minimum_lot_override": false,
+  "note": "Owner-authorized maximum 3% of current equity per trade, 20% owner portfolio ceiling. Staged/read-only; no order execution until broker-native checks are independently integrated and verified.",
+  "portfolio_risk_ceiling_pct": 20,
+  "require_broker_native_ordercalcprofit": true,
+  "require_owner_portfolio_risk_reconciliation": true,
+  "require_protected_sl_tp": true,
+  "risk_per_trade_pct": 3.0,
+  "schema": "abutron.optionc.equity_risk_plan.v1",
+  "stop_budget_fraction_of_approved_risk": 0.85
+}

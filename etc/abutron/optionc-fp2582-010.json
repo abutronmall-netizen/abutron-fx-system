@@ -1,0 +1,1 @@
+{"account":"<REDACTED>","demo_only":true,"fp_enabled":false,"fpmarkets_connection_allowlist":["6c396441ac5d4b76b2f1ffaf2951beb3"],"fpmarkets_enabled":true,"portfolio_ceiling_pct":20,"risk_budget_pct_per_trade":0.1,"schema":"abutron.optionc.activation.v2","scope":"DEMO_ONLY_NO_LIVE_PERMISSION"}

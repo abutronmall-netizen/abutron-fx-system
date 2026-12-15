@@ -1,0 +1,3 @@
+# JustMarkets connections allowed to load the trader EA with AllowLiveTrading=1 (David Walker 10 Dec 2026 22:32 SAST "Yes, set up JustMarkets 3304 for bot trading").
+# Orders still need the portal switch ON (ABXVP_ENABLE_V1.txt written by abutron-tg-copier). Remove the line to disable.
+8fc2da24c2eca29ff1c759a6ea210c55

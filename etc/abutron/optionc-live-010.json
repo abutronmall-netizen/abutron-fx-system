@@ -1,0 +1,18 @@
+{
+  "activated_at_utc": "2026-11-06T09:15:20.089917+00:00",
+  "demo_only": true,
+  "deriv_connection_allowlist": [
+    "d6fc2524ec373b8d1bc278a8be3ec635"
+  ],
+  "deriv_enabled": true,
+  "fp_enabled": false,
+  "fpmarkets_activated_at_utc": "2026-11-06T10:46:03.838486+00:00",
+  "fpmarkets_connection_allowlist": [
+    "35b81a287b6a030f2f46ff426b135e6c",
+    "80cf848587fcec6311dd93560c1c46c6"
+  ],
+  "fpmarkets_enabled": true,
+  "portfolio_ceiling_pct": 20,
+  "risk_budget_pct_per_trade": 0.1,
+  "schema": "abutron.optionc.activation.v2"
+}
