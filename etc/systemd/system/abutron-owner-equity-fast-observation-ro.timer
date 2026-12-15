@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON capture broker-native observed owner equity every 20 seconds
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=20s
+AccuracySec=2s
+Persistent=false
+Unit=abutron-owner-equity-fast-observation-ro.service
+
+[Install]
+WantedBy=timers.target

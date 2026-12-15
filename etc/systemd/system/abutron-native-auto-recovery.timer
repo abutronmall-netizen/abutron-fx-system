@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON automatic broker snapshot recovery every 30 seconds
+
+[Timer]
+OnBootSec=120s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Persistent=false
+Unit=abutron-native-auto-recovery.service
+
+[Install]
+WantedBy=timers.target

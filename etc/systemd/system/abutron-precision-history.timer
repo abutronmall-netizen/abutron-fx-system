@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRONFX broker-native completed candle history every 35 seconds (non-executing)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=35s
+AccuracySec=2s
+Persistent=false
+Unit=abutron-precision-history.service
+
+[Install]
+WantedBy=timers.target

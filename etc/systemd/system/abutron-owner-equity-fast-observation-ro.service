@@ -1,0 +1,25 @@
+[Unit]
+Description=ABUTRON owner-wide broker-native equity subminute observations (NOT TRUE PEAK CERTIFICATION)
+After=abutron-customer-wide-risk-readonly.service
+Wants=abutron-customer-wide-risk-readonly.service
+ConditionPathExists=/usr/local/sbin/abutron-owner-equity-fast-observation-ro
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-owner-equity-fast-observation-ro
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-v4-broker-crm-supervisor-6207
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+MemoryMax=170M
+TasksMax=12
+TimeoutStartSec=20s
+StandardOutput=journal
+StandardError=journal

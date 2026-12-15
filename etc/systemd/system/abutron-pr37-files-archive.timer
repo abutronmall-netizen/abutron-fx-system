@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly archive of PR37 Deriv DEMO writer periodic snapshots (keep 30 days)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=5min
+RandomizedDelaySec=90s
+Unit=abutron-pr37-files-archive.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=ABUTRON Naardie "close gold in profit" trigger (reads WhatsApp reader output only; closes gold on all accounts EXCEPT Ultima; Ultima excluded)
+After=abutron-whatsapp-reader.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/abutron-naardie-close/naardie_close.py watch
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

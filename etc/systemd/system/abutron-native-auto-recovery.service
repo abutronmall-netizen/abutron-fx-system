@@ -1,0 +1,21 @@
+[Unit]
+Description=ABUTRON targeted broker-native recovery (no trading dispatch)
+After=local-fs.target
+ConditionPathExists=/var/lib/apex-signup/accounts.sqlite3
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-native-auto-recovery
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-v4-broker-crm-supervisor-6207
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+MemoryMax=160M
+TasksMax=32
+TimeoutStartSec=75s

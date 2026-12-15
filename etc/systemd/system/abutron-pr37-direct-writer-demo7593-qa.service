@@ -1,0 +1,34 @@
+[Unit]
+Description=ABUTRON PR37 native writer attached on isolated Deriv DEMO 7593 MT5, exposure-only QA (NO TRADES)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-pr37-direct-writer-qa/ApexNativeWriter.ex5
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-pr37-direct-writer-demo7593-qa
+RuntimeDirectory=abutron-pr37-direct-writer-demo7593-qa
+LoadCredentialEncrypted=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-pr37-direct-writer-qa/worker_7593.py
+Restart=no
+RuntimeMaxSec=205
+TimeoutStartSec=35s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200
+
+[Install]
+WantedBy=multi-user.target

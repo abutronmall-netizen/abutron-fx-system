@@ -1,0 +1,13 @@
+[Unit]
+Description=ABUTRON news calendar fetch (ForexFactory red events -> local cache; no trading access)
+After=network-online.target
+[Service]
+Type=oneshot
+Nice=10
+TimeoutStartSec=90
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/abutron-news-filter
+ExecStart=/usr/bin/python3 -B /opt/abutron-news-filter/news_calendar_fetch.py

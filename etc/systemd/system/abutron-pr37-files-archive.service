@@ -1,0 +1,33 @@
+[Unit]
+Description=ABUTRON PR37 Deriv DEMO writer periodic-file archive (NO ORDERS)
+After=local-fs.target
+ConditionPathExists=/usr/local/lib/abutron-pr37-files-archive/archive_pr37_periodic.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Nice=19
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+ExecStart=/usr/bin/nice -n 19 /usr/bin/ionice -c 3 /usr/bin/python3 -B /usr/local/lib/abutron-pr37-files-archive/archive_pr37_periodic.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+# One bind-mount so archive and MQL5/Files stay on the same device (os.replace).
+ReadWritePaths=/var/lib
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=256M
+TasksMax=40
+TimeoutStartSec=10min
+StandardOutput=journal
+StandardError=journal

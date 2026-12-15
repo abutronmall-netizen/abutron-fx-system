@@ -1,0 +1,13 @@
+[Unit]
+Description=ABUTRON private MT5 DEMO verification socket (only V7 API user can connect)
+[Socket]
+ListenStream=/run/abutron-mt5-gateway/verify.sock
+SocketMode=0660
+SocketUser=abutron_mt5_verify
+SocketGroup=abutron_v7_release_app
+DirectoryMode=0755
+Accept=no
+RemoveOnStop=true
+Service=abutron-mt5-private-gateway-v6.service
+[Install]
+WantedBy=sockets.target

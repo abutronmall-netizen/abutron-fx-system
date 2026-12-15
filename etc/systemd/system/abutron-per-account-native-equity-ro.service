@@ -1,0 +1,16 @@
+[Unit]
+Description=ABUTRON per-account independent observed broker equity samples (read-only, partial-account-aware)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-per-account-native-equity-ro
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-v4-broker-crm-supervisor-6207
+UMask=0077
+TimeoutStartSec=20s
