@@ -1,0 +1,18 @@
+[Unit]
+Description=ABUTRON client portal trade-history export (read-only: IC Markets + JustMarkets, owner-scoped by the portal)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /usr/local/lib/abutron-client-trade-history/export_trade_history.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/apex-signup
+TimeoutStartSec=50
+MemoryMax=256M

@@ -1,0 +1,21 @@
+[Unit]
+Description=ABUTRON client portal account-health export (read-only summary of FP DEMO runner state)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /usr/local/lib/abutron-client-health/export_client_account_health.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/apex-signup/fp-account-health
+TimeoutStartSec=50
+MemoryMax=256M
