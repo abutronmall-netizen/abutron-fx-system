@@ -1,0 +1,53 @@
+/* ABUTRON client portal: account health panel + phone layout (no inline styles; CSP style-src 'self'). */
+.abx-health{margin:0 0 20px}
+.abx-health-note{color:#a5bbc5;font-size:12px;margin:0 0 14px}
+.abx-health-foot{color:#86a0ad;font-size:11px;margin:14px 0 0;line-height:1.6}
+.abx-health-list{display:grid;gap:14px}
+.abx-acct{border:1px solid #2f4a59;background:#0e1f2b;border-radius:11px;padding:16px 18px}
+.abx-acct-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.abx-acct-head strong{font-size:14px;letter-spacing:.01em;overflow-wrap:anywhere}
+.abx-pill{font-size:11px;font-weight:700;border-radius:20px;padding:4px 10px;border:1px solid;white-space:nowrap}
+.abx-ok{color:#8ff0d3;border-color:#3f8f7b;background:#123a33}
+.abx-warn{color:#f1d58e;border-color:#7c7151;background:#2e2a1b}
+.abx-bad{color:#ffc4c8;border-color:#9e545c;background:#3b2028}
+.abx-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 4px}
+.abx-kv{background:#0b1924;border:1px solid #263d4a;border-radius:8px;padding:10px 12px;min-width:0}
+.abx-kv span{display:block;color:#93acb9;font-size:11px}
+.abx-kv strong{display:block;font-size:14px;margin-top:5px;overflow-wrap:anywhere}
+.abx-okt{color:#8ff0d3}.abx-warnt{color:#f1d58e}.abx-badt{color:#ffb0b6}
+.abx-explain{color:#cfe1e8;font-size:13px;line-height:1.6;margin:10px 0 0}
+.abx-acct h3{font-size:13px;margin:14px 0 6px;color:#e6f3f7}
+.abx-reasons,.abx-recent,.abx-recent-trades{list-style:none;margin:0;padding:0}
+.abx-reasons li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;border-top:1px solid #213844;padding:8px 0;font-size:12.5px;color:#d5e6ec}
+.abx-reasons small{color:#8fa9b5;font-size:11px}
+.abx-details{margin-top:8px;font-size:12px;color:#a9c0ca}
+.abx-details summary{cursor:pointer;color:#69eacb}
+.abx-recent li{padding:5px 0;border-top:1px dashed #22394a;overflow-wrap:anywhere}
+.abx-recent-trades{margin-top:10px}
+.abx-recent-trades li{display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:6px 0;border-top:1px solid #213844;color:#cfe1e8}
+@media(max-width:900px){.abx-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Phones: readable cards instead of wide tables, full-width controls, no sideways page scroll. */
+@media(max-width:640px){
+ html,body{overflow-x:hidden}
+ .wrap{width:calc(100% - 20px)}
+ .intro{padding:28px 0 18px}.intro h1{font-size:32px}.intro>p{font-size:14px}
+ .abx-acct{padding:13px}.abx-grid{gap:8px}.abx-kv strong{font-size:13px}
+ .abx-pill{white-space:normal}
+ .apex-fp-overflow{overflow:visible}
+ table.abx-cards{min-width:0;width:100%;background:transparent}
+ table.abx-cards thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+ table.abx-cards,table.abx-cards tbody,table.abx-cards tr,table.abx-cards td{display:block;width:100%}
+ table.abx-cards tr{border:1px solid #2b4352;border-radius:9px;margin:0 0 10px;background:#0b192a;padding:6px 10px}
+ table.abx-cards td{display:flex;justify-content:space-between;gap:12px;border:0;border-bottom:1px solid #1b3040;padding:6px 0;max-width:none;text-align:right;overflow-wrap:anywhere}
+ table.abx-cards td:last-child{border-bottom:0;max-width:none}
+ table.abx-cards td::before{content:attr(data-label);color:#8fa9b5;font-weight:600;text-align:left;flex:none;max-width:48%}
+ table.abx-cards td[data-label=""]{display:block;text-align:left}
+ table.abx-cards td[data-label=""]::before{content:none}
+ .apex-fp-history-search{width:100%}
+ .apex-fp-stats{grid-template-columns:1fr 1fr}
+ .trade-control-row{flex-direction:column;align-items:stretch}
+ .trade-control-actions{width:100%;justify-content:space-between}
+ .split{margin-bottom:30px}
+ footer{gap:8px}
+}
+@media(max-width:380px){.abx-grid{grid-template-columns:1fr}.apex-fp-stats{grid-template-columns:1fr}}
