@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP LIVE 0322 native selected-window history observer (READ ONLY)
+After=abutron-client-mt5-manager.service local-fs.target
+ConditionPathExists=/usr/local/sbin/abutron-fp0322-live-history-observer-ro
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp0322-live-history-observer-ro
+StateDirectory=abutron-fp0322-live-history-observer
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-fp0322-live-history-observer
+ReadOnlyPaths=/var/lib/apex-signup /var/lib/private/abutron-client-mt5-cfb6c<num>d387a0c174201d82e927 /var/lib/abutron-client-mt5-cfb6c<num>d387a0c174201d82e927 /opt/apex-client-mt5/fpmarkets-history
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+MemoryMax=100M
+TasksMax=12
+TimeoutStartSec=18s
+StandardOutput=journal
+StandardError=journal

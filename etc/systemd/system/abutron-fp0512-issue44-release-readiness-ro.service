@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 Issue44 broker-native SHA pinned release readiness (read-only, no orders)
+After=local-fs.target
+ConditionPathExists=/opt/abutron-issue44-release-diagnostics-qa/ops/issue44/release_readiness_ro.py
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue44-release-diagnostics-qa/ops/issue44/release_readiness_ro.py --config /opt/abutron-v9-agentic-release-review/issue44-readonly-release-config.json --output /opt/abutron-v9-agentic-release-review/ISSUE44_READONLY_RELEASE_LATEST.json
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/abutron-v9-agentic-release-review
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+MemoryMax=128M
+CPUQuota=20%
+TasksMax=10
+TimeoutStartSec=15s
+[Install]
+WantedBy=multi-user.target

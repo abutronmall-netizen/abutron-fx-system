@@ -1,0 +1,16 @@
+[Unit]
+Description=ABUTRON FP DEMO per-account native original ACK and evidence immutable archive (COPY ONLY)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp-demo-multiaccount-native-receipt-archive-ro
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-native-multiaccount-receipt-archive
+UMask=0077
+TimeoutStartSec=30s

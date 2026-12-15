@@ -1,0 +1,14 @@
+[Unit]
+Description=ABUTRON FP DEMO ledger sync from EA V101 history export (read-only to MT5, NO ORDERS, separate ledger.sqlite)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/lib/abutron-v9/ledger_sync_v101.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/abutron-v9-production-fp-0512 /var/lib/abutron-v9-production-fp-1622 /var/lib/abutron-v9-production-fp-1636 /var/lib/abutron-v9-production-fp-2582
+TimeoutStartSec=120

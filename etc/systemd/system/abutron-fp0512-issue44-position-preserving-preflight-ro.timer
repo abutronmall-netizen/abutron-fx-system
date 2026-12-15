@@ -1,0 +1,10 @@
+[Unit]
+Description=ABUTRON FP0512 independent native protection and signed-release rescan
+[Timer]
+OnBootSec=50s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+Unit=abutron-fp0512-issue44-position-preserving-preflight-ro.service
+[Install]
+WantedBy=timers.target

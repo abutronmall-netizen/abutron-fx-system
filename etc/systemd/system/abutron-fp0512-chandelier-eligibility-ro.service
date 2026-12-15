@@ -1,0 +1,32 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 broker-native Chandelier 1R candidate status (READ ONLY)
+After=local-fs.target
+ConditionPathExists=/usr/local/sbin/abutron-fp0512-chandelier-eligibility-ro.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp0512-chandelier-eligibility-ro.py --once
+StateDirectory=abutron-fp0512-native-receipt-archive
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-fp0512-native-receipt-archive
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=60M
+CPUQuota=15%
+TasksMax=8
+TimeoutStartSec=12s
+StandardOutput=journal
+StandardError=journal

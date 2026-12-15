@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP DEMO authenticated selected-window exit/position ledger (READ ONLY)
+After=local-fs.target
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-fp-native-selectedwindow-exit-ledger-ro
+TimeoutStartSec=80s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-fp-execution

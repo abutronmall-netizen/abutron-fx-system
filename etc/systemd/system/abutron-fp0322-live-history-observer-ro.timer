@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP LIVE 0322 broker-native evidence collection every 30 seconds
+
+[Timer]
+OnBootSec=120s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+Persistent=false
+Unit=abutron-fp0322-live-history-observer-ro.service
+
+[Install]
+WantedBy=timers.target

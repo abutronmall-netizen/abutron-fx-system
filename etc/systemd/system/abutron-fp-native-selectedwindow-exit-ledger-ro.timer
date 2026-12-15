@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh ABUTRON FP DEMO broker-native selected-window exit ledger
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Persistent=false
+Unit=abutron-fp-native-selectedwindow-exit-ledger-ro.service
+[Install]
+WantedBy=timers.target

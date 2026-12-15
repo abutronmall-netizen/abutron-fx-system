@@ -1,0 +1,30 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 Issue44 all-six SHA-pinned position-preserving source preflight (NO DEPLOY)
+After=local-fs.target
+ConditionPathExists=/opt/abutron-v9-agentic-release-review/issue44-position-preserving-release-candidate/position_preserving_preflight_dynamicuser_ro.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -B /opt/abutron-v9-agentic-release-review/issue44-position-preserving-release-candidate/position_preserving_preflight_dynamicuser_ro.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/abutron-v9-agentic-release-review
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=120M
+CPUQuota=15%
+TasksMax=10
+TimeoutStartSec=17s
+StandardOutput=journal
+StandardError=journal

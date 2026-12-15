@@ -1,0 +1,15 @@
+[Unit]
+Description=Abutron FX failover snapshot push to Vercel (read-only, non-secret)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/abutron/failover-push.env
+ExecStart=/usr/bin/python3 /usr/local/lib/abutron-failover/abutron_failover_push.py
+Nice=10
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/abutron-failover

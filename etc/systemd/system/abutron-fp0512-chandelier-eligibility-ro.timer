@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP0512 DEMO 1R potential trailing test eligibility observer
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=3s
+Persistent=true
+Unit=abutron-fp0512-chandelier-eligibility-ro.service
+
+[Install]
+WantedBy=timers.target
