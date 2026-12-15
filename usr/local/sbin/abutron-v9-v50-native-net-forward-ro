@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""ABUTRON V9 V50 genuine forward net reward/SLTP shadow, no orders.
+
+Original V9 proposal, 49-feature forecast, verified cost history and exact
+model/source SHA are stored before any broker outcome. Only actual broker
+closed positions count toward prospective NET P&L; no imaginary fills.
+"""
+import csv,datetime as dt,hashlib,json,math,os,sqlite3,stat,time
+from pathlib import Path
+from collections import defaultdict
+from abutron.brain.signals import build_signal_bundle
+from abutron.agent.interfaces import Direction
+from abutron.brain.unified import _one_hot
+import numpy as np
+ROOT=Path('/var/lib/abutron-v9-eight-account-learning')
+OUT=ROOT/'net-economics49'
+MARKET_ROOT=Path('/var/lib/abutron-v9-production-6207')
+UTC=dt.timezone.utc
+SUFFIXES=('6207','7593','9244')
+def sha(b):return hashlib.sha256(b).hexdigest()
+def demand(ok,m):
+ if not ok:raise ValueError(m)
+def stamp(s):return dt.datetime.fromisoformat(str(s).replace('Z','+00:00')).timestamp()
+def prediction(model,vec):
+ x=np.asarray(vec,float)
+ demand(x.shape==(49,) and np.isfinite(x).all(),'FORWARD_49D_FEATURE_INVALID')
+ z=np.clip((x-np.asarray(model['mean']))/np.asarray(model['scale']),-5,5)
+ return float(np.r_[1.,z]@np.asarray(model['coeff']))
+def open_db():
+ p=OUT/'v50_real_proposal_forward.sqlite3'
+ db=sqlite3.connect(str(p),timeout=12)
+ db.execute('pragma journal_mode=WAL')
+ db.execute('pragma busy_timeout=12000')
+ db.execute("""create table if not exists forecasts(
+   account text not null, candidate_id text not null,
+   forecast_utc text not null, candidate_created_utc text not null,
+   symbol text not null, side text not null, model_sha256 text not null,
+   market_source_sha256 text not null, feature_sha256 text not null,
+   model_built_utc text not null, expected_net_per_lot real,
+   expected_net_usd real, predicted_cost_per_lot real,
+   projected_stop_net_usd real, projected_tp_net_usd real,
+   probability_stop_loss real, probability_take_profit real,
+   broker_stop_risk_usd real, geometry_status text not null,
+   native_closed_position_id text, observed_broker_net_usd real,
+   observed_closed_utc text,
+   primary key(account,candidate_id))""")
+ db.execute('''create table if not exists pre_entry_scores(
+    account text not null,bar_closed_utc text not null,side text not null,
+    score_created_utc text not null,economic_model_sha256 text not null,
+    economic_model_built_utc text not null,market_source_sha256 text not null,
+    features_sha256 text not null,expected_net_per_lot real not null,
+    estimated_roundtrip_cost_per_lot real,reference_close real not null,
+    source_sample_utc text not null,
+    primary key(account,bar_closed_utc,side))''')
+ db.execute('''create table if not exists preentry_frozen_audit(
+   account text not null,bar_closed_utc text not null,side text not null,
+   score_created_utc text not null,audit_created_utc text not null,
+   source_sample_utc text not null,model_sha256 text not null,
+   market_source_sha256 text not null,features_sha256 text not null,
+   expected_net_per_lot real not null,canonical_49_vector_json text not null,
+   model_coefficients_json text not null,original_completed_m5_bars_json text not null,
+   original_model_symbol_ids_json text not null,
+   primary key(account,bar_closed_utc,side))''')
+ for name in ('proposal_conviction','expected_fill_improvement_ratio',
+              'native_source_sample_utc','broker_receipt_received_utc',
+              'broker_position_at_forecast','forecast_timing_class',
+              'pre_entry_score_created_utc','pre_entry_model_sha256',
+              'pre_entry_expected_net_per_lot'):
+  cols={r[1] for r in db.execute('pragma table_info(forecasts)')}
+  if name not in cols:db.execute('alter table forecasts add column '+name+' real')
+ db.commit()
+ os.chmod(p,0o600)
+ return db
+def canonical_at_entry(source,entry,symbol,symbol_ids):
+ items=source['instruments'][symbol]['bars']
+ # Do not read M5 bars that had not closed when this candidate was made.
+ eligible=[r for r in items if r[0]+300<=entry]
+ demand(len(eligible)>=40,'INSUFFICIENT_PREENTRY_COMPLETED_NATIVE_M5')
+ bars=[dict(open_time=dt.datetime.fromtimestamp(int(x[0]),UTC).isoformat(),
+        open=float(x[1]),high=float(x[2]),low=float(x[3]),close=float(x[4]),
+        volume=0.0,point=0.0) for x in eligible[-120:]]
+ bundle=build_signal_bundle(bars,symbol=symbol,use_gemma=False)
+ a=[float(z) for z in bundle.market_features[-1]]
+ vec=a+[float(s==symbol) for s in symbol_ids]
+ demand(len(vec)==49,'V50_CANONICAL_49_INPUT_DIMENSION_INVALID')
+ return vec
+def geometry(candidate,model,features):
+ price,sl,tp,volume,risk=(float(candidate[k]) for k in
+     ('price','stop_loss','take_profit','volume','stop_risk_usd'))
+ side=candidate['direction']
+ demand(all(math.isfinite(z) for z in (price,sl,tp,volume,risk)),
+        'INVALID_V50_BROKER_PROPOSAL_PRICE_OR_RISK')
+ cost_head=model.get('cost_head')
+ cost_per_lot=max(0.,prediction(cost_head,features)) if cost_head else None
+ if not (cost_per_lot is not None and cost_per_lot>=0 and volume>0 and risk>0 and
+       ((side=='BUY' and sl<price<tp) or (side=='SELL' and tp<price<sl))):
+  return dict(cost=cost_per_lot,stop=None,tp=None,status='BROKER_COST_OR_PROTECTIVE_GEOMETRY_UNVERIFIED')
+ # This model derives stop gross from the original exact native
+ # order-risk cash supplied with V9 proposal; its TP is an approximate
+ # linear OrderCalcProfit ratio, NOT a broker-verified TP quote or fill.
+ cost=cost_per_lot*volume
+ ratio=abs(tp-price)/abs(price-sl)
+ return dict(cost=cost_per_lot,stop=round(-risk-cost,6),
+   tp=round(risk*ratio-cost,6),
+   status='PROPOSAL_NATIVE_STOP_RISK_TP_LINEAR_GEOMETRY_NO_SLIPPAGE_PROOF')
+def model_for(models,owner,symbol,side):
+ return models.get(f'{owner}|{symbol}|{side}')
+def observed_closes(db,archive):
+ completed=0
+ for (account,cid) in db.execute('select account,candidate_id from forecasts where observed_broker_net_usd is null'):
+  path=f'/var/lib/abutron-v9-production-{account}/engine.db'
+  if not Path(path).exists():continue
+  with sqlite3.connect(f'file:{path}?mode=ro',uri=True) as orders:
+   orders.row_factory=sqlite3.Row
+   rec=orders.execute('''select symbol,direction,native_position_ticket,reconciled_state
+       from order_receipts where candidate_id=? and native_position_ticket>0''',
+       (cid,)).fetchone()
+  if not rec or rec['reconciled_state'] not in ('PROTECTED','CLOSED'):continue
+  pos=str(rec['native_position_ticket'])
+  account_meta=archive['accounts'].get(account)
+  if not account_meta or account_meta['status']!='NATIVE_DEALS_ARCHIVED':continue
+  path=ROOT/'owners'/account_meta['owner_hash']/account/'closed_trades_verified.csv'
+  if not path.exists():continue
+  with path.open() as f:
+   matching=[r for r in csv.DictReader(f) if r['position_id']==pos]
+  if len(matching)!=1:continue
+  row=matching[0]
+  if row['symbol']!=rec['symbol'] or row['direction']!=rec['direction']:continue
+  cash=float(row['pnl'])
+  demand(math.isfinite(cash),'FORWARD_NATIVE_CLOSED_PNL_INVALID')
+  db.execute('''update forecasts set native_closed_position_id=?,
+      observed_broker_net_usd=?,observed_closed_utc=?
+      where account=? and candidate_id=? and observed_broker_net_usd is null''',
+      (pos,cash,row['exit_time'],account,cid))
+  completed+=1
+ db.commit()
+ return completed
+def native_verified_exits(account):
+    """Read currently account-bound MT5 deal history to exclude any trade
+    that had already exited before the research forecast was recorded."""
+    root=Path('/var/lib/private/abutron-native-readonly-mt5-'+account)
+    health=json.load((root/'worker-health.json').open())
+    nonce=health.get('nonce','')
+    demand(isinstance(nonce,str) and len(nonce)==32,'NATIVE_EXIT_PROOF_NONCE_MISSING')
+    path=root/'terminal/MQL5/Files'/('ABUTRON_APEX_DEAL_HISTORY_V2_'+nonce+'.tsv')
+    lines=path.read_text(encoding='utf-8-sig').splitlines()
+    demand(len(lines)>7 and lines[0]=='ABUTRON_APEX_DEAL_HISTORY_V2'
+       and lines[1]==nonce and lines[2].endswith(account)
+       and lines[3]=='Deriv-Demo' and lines[5]=='DEMO',
+       'NATIVE_CLOSED_POSITION_IDENTITY_INVALID')
+    timestamp=float(lines[4])
+    demand(0<=time.time()-timestamp<180,'NATIVE_CLOSE_HISTORY_STALE')
+    closes={}
+    for line in lines[7:]:
+        parts=line.split('\t')
+        if len(parts)!=15:continue
+        if parts[5] in ('1','3') and parts[1].isdigit():
+            timeutc=int(parts[3])
+            closes[parts[1]]=max(timeutc,closes.get(parts[1],0))
+    return closes
+
+def add_independent_pre_entry_scores(db,meta,archive):
+ """Research V50 value for both sides before any later entry.
+
+ Stores a single versioned prediction per native closed M5 bar and side,
+ timestamped when observed. Never labels a later proposal as pre-entry
+ unless this stored observation predates that proposal by real clock time.
+ """
+ now=time.time()
+ stored=0
+ blocked=defaultdict(int)
+ for account in SUFFIXES:
+  archive_account=archive['accounts'].get(account,{})
+  if archive_account.get('status')!='NATIVE_DEALS_ARCHIVED' or not archive_account.get('owner_hash'):
+   blocked['ACCOUNT_NATIVE_ARCHIVE_UNVERIFIED_'+account]+=1
+   continue
+  owner=archive_account['owner_hash']
+  path=Path(f'/var/lib/abutron-v9-production-{account}/deriv-native-market.json')
+  try:
+   raw=path.read_bytes();source=json.loads(raw)
+   assert source['connected'] is True and str(source['login']).endswith(account)
+   native_sample=float(source['sample_epoch'])
+   assert 0<=now-native_sample<120
+   bars=source['instruments']['Volatility 50 Index.0']['bars']
+   # A wall-clock close is insufficient: the broker-native snapshot must
+   # actually postdate candle close to prevent incomplete-M5 lookahead.
+   closed=[x for x in bars if x[0]+300<=native_sample]
+   assert len(closed)>=40
+   bar_utc=int(closed[-1][0]+300)
+   assert 0<=native_sample-bar_utc<=360
+   vec=canonical_at_entry(source,native_sample,'Volatility 50 Index.0',meta['model_input_symbols'])
+  except (OSError,KeyError,TypeError,ValueError,AssertionError,IndexError):
+   blocked['NATIVE_CURRENT_CLOSED_M5_NOT_VERIFIED']+=1
+   continue
+  close_id=dt.datetime.fromtimestamp(bar_utc,UTC).isoformat()
+  feathash=sha(json.dumps(vec,separators=(',',':')).encode())
+  for side in ('BUY','SELL'):
+   model=meta['models'].get(f'{owner}|Volatility 50 Index.0|{side}')
+   if model is None:
+    blocked['NO_NATIVE_ECONOMIC_SIDE_MODEL_'+side]+=1
+    continue
+   if db.execute('select 1 from pre_entry_scores where account=? and bar_closed_utc=? and side=?',
+                 (account,close_id,side)).fetchone():continue
+   modelsha=sha(json.dumps(model,sort_keys=True,separators=(',',':')).encode())
+   pred=prediction(model,vec)
+   cost_head=model.get('cost_head')
+   estimated_cost=max(0.,prediction(cost_head,vec)) if cost_head else None
+   frozen_at=dt.datetime.now(UTC).isoformat()
+   sample_at=dt.datetime.fromtimestamp(float(source['sample_epoch']),UTC).isoformat()
+   db.execute('''insert into pre_entry_scores(
+        account,bar_closed_utc,side,score_created_utc,
+        economic_model_sha256,economic_model_built_utc,
+        market_source_sha256,features_sha256,expected_net_per_lot,
+        estimated_roundtrip_cost_per_lot,reference_close,source_sample_utc)
+        values (?,?,?,?,?,?,?,?,?,?,?,?)''',
+       (account,close_id,side,frozen_at,
+        modelsha,meta['built_utc'],sha(raw),feathash,
+        round(pred,7),estimated_cost,float(closed[-1][4]),sample_at))
+   # Atomically persist a replayable original model + exact 49-input vector
+   # and original completed M5 bars with the pre-entry score itself.
+   # No backfill, no model promotion and no interference with trade execution.
+   db.execute('''insert into preentry_frozen_audit values
+       (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+       (account,close_id,side,frozen_at,dt.datetime.now(UTC).isoformat(),
+        sample_at,modelsha,sha(raw),feathash,round(pred,7),
+        json.dumps(vec,separators=(',',':')),
+        json.dumps(model,sort_keys=True,separators=(',',':')),
+        json.dumps(closed[-120:],separators=(',',':')),
+        json.dumps(meta['model_input_symbols'],separators=(',',':'))))
+   stored+=1
+ db.commit()
+ return stored,dict(blocked)
+
+def add_live_proposals(db,meta,models,archive,start):
+ now=time.time()
+ symbol_ids=meta['model_input_symbols']
+ demand(len(symbol_ids)==26 and 'Volatility 50 Index.0' in symbol_ids,
+        'ECON_MODEL_REGISTRY_MISMATCH')
+ made=0;reasons=defaultdict(int)
+ for account in SUFFIXES:
+  archive_account=archive['accounts'].get(account,{})
+  if archive_account.get('status')!='NATIVE_DEALS_ARCHIVED' or not archive_account.get('owner_hash'):
+   reasons['ACCOUNT_NATIVE_ARCHIVE_UNVERIFIED_'+account]+=1
+   continue
+  owner=archive_account['owner_hash']
+  market=Path(f'/var/lib/abutron-v9-production-{account}/deriv-native-market.json')
+  raw=market.read_bytes();doc=json.loads(raw)
+  if not (doc.get('connected') is True and str(doc.get('login','')).endswith(account)
+          and 0<=now-doc.get('sample_epoch',0)<150):
+   reasons['NATIVE_V50_SNAPSHOT_NOT_CURRENT']+=1;continue
+  try:
+   native_closed=native_verified_exits(account)
+  except (ValueError,KeyError,TypeError,OSError) as exc:
+   reasons['NATIVE_EXIT_PROOF_UNAVAILABLE_'+str(exc)[:36]]+=1
+   continue
+  engine=Path(f'/var/lib/abutron-v9-production-{account}/engine.db')
+  with sqlite3.connect(f'file:{engine}?mode=ro',uri=True) as orders:
+   orders.row_factory=sqlite3.Row
+   candidates=orders.execute('''select c.candidate_id,c.created_at,c.symbol,
+         c.direction,c.price,c.stop_loss,c.take_profit,c.volume,
+         c.stop_risk_usd,c.execution_state,c.conviction,
+         r.native_position_ticket as broker_position_at_forecast,
+         r.received_at as broker_receipt_received_utc
+         from candidates c left join order_receipts r
+          on r.candidate_id=c.candidate_id and r.execution_state='ACK'
+         where c.symbol=? and c.created_at>=?
+         order by c.created_at desc limit 30''',
+         ('Volatility 50 Index.0',dt.datetime.fromtimestamp(start,UTC).isoformat(timespec='seconds').replace('+00:00','Z'))).fetchall()
+  for obj in candidates:
+   c=dict(obj);cid=c['candidate_id']
+   made_at=stamp(c['created_at'])
+   if not (made_at>=start and 0<=now-made_at<=130):
+    reasons['NOT_GENUINELY_NEW_PROPOSAL']+=1;continue
+   if db.execute('select 1 from forecasts where account=? and candidate_id=?',
+                 (account,cid)).fetchone():continue
+   pos=str(c['broker_position_at_forecast'] or '')
+   if pos and pos!='0' and pos in native_closed and native_closed[pos]<=now:
+    reasons['ALREADY_NATIVE_CLOSED_BEFORE_FORECAST']+=1
+    continue
+   receipt=c['broker_receipt_received_utc']
+   if receipt:
+    try:receipt_stamp=stamp(receipt)
+    except (ValueError,TypeError):
+     reasons['BROKER_RECEIPT_TIME_INVALID']+=1
+     continue
+   else:receipt_stamp=None
+   timing=('AFTER_BROKER_RECEIPT_NOT_PREENTRY'
+           if receipt_stamp is not None and receipt_stamp<=now else
+           'PREENTRY_UNVERIFIED_PENDING_BROKER_ACK')
+   # Link ONLY predictions independently timestamped before this V9
+   # candidate existed. The original proposal-based prediction itself
+   # remains correctly marked as post-proposal.
+   prior=None
+   for score in db.execute('''select score_created_utc,
+       economic_model_sha256,expected_net_per_lot,bar_closed_utc
+       from pre_entry_scores where account=? and side=?
+       order by score_created_utc desc limit 8''',(account,c['direction'])):
+    seen_at=stamp(score[0])
+    if 0<made_at-seen_at<=360 and stamp(score[3])<=seen_at:
+     prior=score
+     break
+   key=f"{owner}|{c['symbol']}|{c['direction']}"
+   model=models.get(key)
+   if model is None:
+    reasons['NO_SYMBOL_SIDE_ECONOMIC_MODEL']+=1;continue
+   if stamp(meta['built_utc'])>=made_at:
+    reasons['MODEL_NOT_FROZEN_BEFORE_PROPOSAL']+=1;continue
+   try:
+    vector=canonical_at_entry(doc,made_at,c['symbol'],symbol_ids)
+    projection=geometry(c,model,vector)
+    direct_ev=prediction(model,vector)
+    fill_head=model.get('entry_fill_head')
+    expected_fill=prediction(fill_head,vector) if fill_head else None
+   except (ValueError,KeyError,TypeError,IndexError) as exc:
+    reasons[str(exc)[:72]]+=1;continue
+   vol=float(c['volume'])
+   psl=model.get('sl_head')
+   ptp=model.get('tp_head')
+   stop_prob=min(1.,max(0.,prediction(psl,vector))) if psl else None
+   tp_prob=min(1.,max(0.,prediction(ptp,vector))) if ptp else None
+   fhash=sha(json.dumps(vector,separators=(',',':')).encode())
+   modelsha=sha(json.dumps(model,sort_keys=True,separators=(',',':')).encode())
+   db.execute('''insert into forecasts(
+     account,candidate_id,forecast_utc,candidate_created_utc,
+     symbol,side,model_sha256,market_source_sha256,feature_sha256,
+     model_built_utc,expected_net_per_lot,expected_net_usd,
+     predicted_cost_per_lot,projected_stop_net_usd,projected_tp_net_usd,
+     probability_stop_loss,probability_take_profit,broker_stop_risk_usd,
+     geometry_status,proposal_conviction,expected_fill_improvement_ratio,
+     native_source_sample_utc,broker_receipt_received_utc,
+     broker_position_at_forecast,forecast_timing_class,
+     pre_entry_score_created_utc,pre_entry_model_sha256,
+     pre_entry_expected_net_per_lot)
+     values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+     (account,cid,dt.datetime.now(UTC).isoformat(),c['created_at'],
+     c['symbol'],c['direction'],modelsha,sha(raw),fhash,
+     meta['built_utc'],round(direct_ev,6),round(direct_ev*vol,6),
+     projection['cost'],projection['stop'],projection['tp'],
+     stop_prob,tp_prob,float(c['stop_risk_usd']),projection['status'],float(c['conviction']),expected_fill,
+     dt.datetime.fromtimestamp(float(doc['sample_epoch']),UTC).isoformat(),
+     receipt,pos if pos and pos!='0' else None,timing,
+     prior[0] if prior else None,prior[1] if prior else None,
+     prior[2] if prior else None))
+   made+=1
+ db.commit()
+ return made,dict(reasons)
+def main():
+ os.umask(0o077)
+ db=open_db()
+ startfile=OUT/'v50_forward_started.json'
+ if not startfile.exists():
+  started=dt.datetime.now(UTC).isoformat()
+  with startfile.open('x') as f:
+   os.fchmod(f.fileno(),0o600)
+   json.dump(dict(schema='abutron.v9.v50.forward.start.v1',
+       forward_start_utc=started,not_retroactively_backfilled=True),f)
+ else:
+  started=json.load(startfile.open())['forward_start_utc']
+ start=stamp(started)
+ modelpath=OUT/'models.json'
+ modelbytes=modelpath.read_bytes()
+ meta=json.loads(modelbytes)
+ demand(meta.get('schema')=='abutron.v9.demo.native_net_economics49.candidate.v1'
+    and meta.get('approved_for_production') is False
+    and meta.get('allow_orders') is False,
+    'ECONOMIC_CANDIDATE_MODEL_SCOPE_INVALID')
+ archive=json.load(open(ROOT/'latest.json'))
+ done=observed_closes(db,archive)
+ new_preentry,preentry_skips=add_independent_pre_entry_scores(db,meta,archive)
+ new,skipped=add_live_proposals(db,meta,meta['models'],archive,start)
+ rows=db.execute('select count(*),sum(observed_broker_net_usd is not null) from forecasts').fetchone()
+ n_preentry=db.execute('select count(*) from pre_entry_scores').fetchone()[0]
+ n_linked=db.execute('select count(*) from forecasts where pre_entry_score_created_utc is not null').fetchone()[0]
+ completed=int(rows[1] or 0)
+ report=dict(schema='abutron.v9.v50.native_proposal_net_forward.v1',
+  last_observed_utc=dt.datetime.now(UTC).isoformat(),
+  actual_research_start_utc=started,
+  economic_candidate_source_sha256=sha(modelbytes),
+  submitted_new_orders=0,enabled_live_models=0,
+  promoted_new_brain=False,
+  new_genuinely_forward_predictions=new,
+  new_independent_preentry_candle_predictions=new_preentry,
+  cumulative_preentry_candle_predictions=n_preentry,
+  actual_v9_proposals_with_earlier_candle_forecast=n_linked,
+  preentry_source_exclusions=preentry_skips,
+  new_broker_closed_reconciliations=done,
+  cumulative_forecasts=int(rows[0]),broker_closed_verified=completed,
+  closed_broker_net_usd=round(sum(r[0] for r in db.execute(
+     'select observed_broker_net_usd from forecasts where observed_broker_net_usd is not null')),4),
+  no_counterfactual_pnl_claim=True,
+  entry_quality_note='V9 signal conviction is a proxy; independently measured entry quality remains unavailable.',
+  timing_note='Candle forecast is independently timestamped before any linked future V9 candidate; proposal forecast is made later and may be post-fill. Native history checks exclude already-exited positions where the ticket is known; native source update delay remains possible.',
+  status=('BROKER_SOURCE_ARCHIVE_UNVERIFIED' if any(
+     archive['accounts'].get(a,{}).get('status')!='NATIVE_DEALS_ARCHIVED'
+     for a in SUFFIXES) else ('AWAITING_NEW_V50_NATIVE_PROPOSALS'
+     if not rows[0] else 'PROSPECTIVE_PREDICTIONS_RECORDING')),
+  native_source_status={a:archive['accounts'].get(a,{}).get('status','MISSING')
+      for a in SUFFIXES},
+  skipped_candidates=skipped,
+  limitation='SL/TP profit path estimates are projected from real proposal stop-risk and native broker cost history; TP needs independent OrderCalcProfit and future slippage remains unknown. Broker-net outcomes only from real closed positions.')
+ target=OUT/'v50_forward_latest.json'
+ temp=target.with_name('.v50_forward_latest.'+str(os.getpid())+'.tmp')
+ with temp.open('x') as f:
+  os.fchmod(f.fileno(),0o600);json.dump(report,f,indent=2,sort_keys=True)
+ os.replace(temp,target)
+ print(json.dumps(dict(status=report['status'],new_forecasts=new,
+   total_forecasts=rows[0],observed_native_broker_closes=completed,
+   source_model_sha256=report['economic_candidate_source_sha256'],
+   new_orders=0),sort_keys=True),flush=True)
+if __name__=='__main__':main()

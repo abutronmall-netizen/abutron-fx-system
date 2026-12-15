@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""ABUTRON V9 broker-net continuous learning, same 49 canonical inputs.
+
+Uses the EXISTING authenticated causal native archive. Research candidate
+only: no broker calls, CRM changes, production model promotion or orders.
+Historical original native fee/exit fields are used only when position ID,
+symbol, side, volume, price and TOTAL economic PnL match the archive.
+"""
+import csv,datetime as dt,hashlib,importlib.machinery,importlib.util,io,json,math,os,sqlite3,stat,sys,time
+from collections import Counter,defaultdict
+from pathlib import Path
+import numpy as np
+
+ROOT=Path('/var/lib/abutron-v9-eight-account-learning')
+DEST=ROOT/'net-economics49'
+ARCHIVE_MODULE=Path('/usr/local/sbin/abutron-v9-all-owner-causal-candidate-trainer')
+TRAINER_MODULE=Path('/usr/local/lib/abutron-v9-realtrade-feedback/train_from_trades_causal.py')
+MODEL_PATH=Path('/opt/abutron-v9-demo-risk-20261121/data/brains/unified_m5/nexus_brain.json')
+NATIVE_ROOT=Path('/var/lib/private')
+UTC=dt.timezone.utc
+FIELDS=['ticket','position_id','order_id','time_utc','type','entry','reason','magic','symbol',
+        'volume','price','profit','commission','fee','swap']
+def require(ok,msg):
+    if not ok:raise ValueError(msg)
+def digest(b):return hashlib.sha256(b).hexdigest()
+def import_source(path,name):
+    loader=importlib.machinery.SourceFileLoader(name,str(path))
+    spec=importlib.util.spec_from_loader(loader.name,loader)
+    mod=importlib.util.module_from_spec(spec);sys.modules[spec.name]=mod
+    loader.exec_module(mod)
+    return mod
+def private(path):
+    st=path.lstat()
+    # Native exports are owned by their dedicated unprivileged MT5 service
+    # users, not root. Require private single-link files and validate their
+    # exact account/nonce and archived economic totals before using labels.
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and
+            st.st_mode&0o077==0,'UNTRUSTED_PRIVATE_BROKER_EVIDENCE')
+def dump(path,data):
+    require(not path.is_symlink(),'SYMLINK_OUTPUT')
+    tmp=path.with_name('.'+path.name+'.tmp.'+str(os.getpid()))
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,'w') as f:
+            json.dump(data,f,sort_keys=True,indent=2)
+            f.write('\n');f.flush();os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if tmp.exists():tmp.unlink()
+def native_files():
+    """Resolve only current account-bound terminal, never retired profiles."""
+    out={}
+    for suffix in ('6207','7593','9244'):
+        root=NATIVE_ROOT/('abutron-native-readonly-mt5-'+suffix)
+        h=root/'worker-health.json';private(h)
+        hd=json.loads(h.read_bytes())
+        nonce=hd.get('nonce')
+        require(isinstance(nonce,str) and len(nonce)==32,'DERIV_NONCE_INVALID')
+        p=root/'terminal/MQL5/Files'/('ABUTRON_APEX_DEAL_HISTORY_V2_'+nonce+'.tsv')
+        private(p)
+        lines=p.read_text(encoding='utf-8-sig').splitlines()
+        require(len(lines)>7 and lines[:2]==['ABUTRON_APEX_DEAL_HISTORY_V2',nonce]
+                and lines[2].endswith(suffix) and lines[3]=='Deriv-Demo'
+                and lines[5]=='DEMO' and lines[6].split('\t')==FIELDS,
+                'DERIV_NATIVE_HISTORY_ACCOUNT_OR_SCHEMA_INVALID')
+        out[suffix]=(p,lines[7:],False)
+    for suffix in ('0512','1636','1622','2582'):
+        eligible=[]
+        for p in NATIVE_ROOT.glob('abutron-client-mt5-*/terminal/MQL5/Files/ABUTRON_FP_ACCOUNT_HISTORY_V101_*.txt'):
+            if not p.is_file() or p.is_symlink():continue
+            with p.open(encoding='utf-8-sig') as f:
+                header=[f.readline().strip() for _ in range(20)]
+            if len(header)>=20 and header[0]=='ABUTRON_FP_ACCOUNT_HISTORY_V1' and \
+                header[4].endswith(suffix) and header[3].startswith('FPMarkets') and \
+                header[5]=='DEMO' and p.name.endswith(header[1]+'.txt'):
+                eligible.append(p)
+        require(len(eligible)==1,'FP_CURRENT_NATIVE_ACCOUNT_SOURCE_AMBIGUOUS_'+suffix)
+        p=eligible[0];private(p)
+        lines=p.read_text(encoding='utf-8-sig').splitlines()
+        require(lines[4].endswith(suffix) and lines[5]=='DEMO' and
+                lines[3].startswith('FPMarkets'),'FP_NATIVE_IDENTITY_CHANGED')
+        out[suffix]=(p,[l for l in lines[20:] if l.startswith('D\t')],True)
+    return out
+def fee_lookup(files):
+    indexed={}
+    meta={}
+    for suffix,(path,lines,fp) in files.items():
+        groups=defaultdict(list)
+        for line in lines:
+            a=line.split('\t')
+            if fp:
+                require(a[0]=='D' and len(a)==15,'FP_NATIVE_DEAL_COLUMN_DRIFT')
+                a=a[1:8]+['0']+a[8:]
+            else:require(len(a)==15,'DERIV_NATIVE_DEAL_COLUMN_DRIFT')
+            deal=dict(zip(FIELDS,a))
+            if deal['type'] not in ('0','1'):continue
+            groups[deal['order_id'] if fp else deal['position_id']].append(deal)
+        indexed[suffix]=groups
+        meta[suffix]=dict(source_sha256=digest(path.read_bytes()),native_trade_positions=len(groups),
+                          commission_breakdown_available=True)
+    return indexed,meta
+def enriched(row,indexed):
+    """Unknown costs remain NULL, even though total archived PnL is verified."""
+    result=dict(cost_breakdown_verified=False,gross_usd=None,commission_usd=None,
+       fee_usd=None,swap_usd=None,net_verified_from_native_deals=False,
+       exit_reason=None,sl_exited=False,tp_exited=False)
+    group=indexed.get(row['account'],{}).get(row['position_id'],[])
+    if not group:return result
+    entries=[x for x in group if x['entry']=='0']
+    exits=[x for x in group if x['entry'] in ('1','3')]
+    if not entries or not exits:return result
+    first=min(entries,key=lambda x:int(x['time_utc']))
+    last=max(exits,key=lambda x:int(x['time_utc']))
+    expect_type='0' if row['direction']=='BUY' else '1'
+    if first['symbol']!=row['symbol'] or first['type']!=expect_type:return result
+    if abs(float(first['volume'])-float(row['lots']))>1e-5:return result
+    if abs(float(first['price'])-float(row['entry_price']))>max(1e-6,abs(float(row['entry_price']))*1e-7):return result
+    cols={k:sum(float(x[k]) for x in group) for k in ('profit','commission','fee','swap')}
+    total=sum(cols.values())
+    if abs(total-float(row['pnl']))>0.03:return result
+    reason=last['reason']
+    result.update(cost_breakdown_verified=True,gross_usd=round(cols['profit'],6),
+       commission_usd=round(cols['commission'],6),fee_usd=round(cols['fee'],6),
+       swap_usd=round(cols['swap'],6),net_verified_from_native_deals=True,
+       exit_reason=reason,sl_exited=reason=='4',tp_exited=reason=='5')
+    return result
+def open_ledger():
+    DEST.mkdir(mode=0o700,exist_ok=True)
+    require(DEST.stat().st_uid==0 and stat.S_IMODE(DEST.stat().st_mode)==0o700,
+            'ECONOMICS_OUTPUT_PERMISSIONS_INVALID')
+    p=DEST/'observed_native_economics.sqlite3'
+    db=sqlite3.connect(str(p),timeout=30)
+    db.execute('pragma journal_mode=WAL')
+    db.execute('pragma busy_timeout=30000')
+    db.execute("""create table if not exists observations(
+      owner text not null, account text not null, trade_key text not null,
+      economic_fingerprint text not null, broker text not null, symbol text not null,
+      direction text not null, entry_time text not null, exit_time text not null,
+      entry_quality real not null, quality_is_placeholder integer not null,
+      lots real not null, net_usd real not null, net_per_lot real not null,
+      features_json text not null, gross_usd real, commission_usd real,
+      fee_usd real, swap_usd real, cost_breakdown_verified integer not null,
+      native_deal_verified integer not null, exit_reason text,
+      stop_loss_exit integer not null, take_profit_exit integer not null,
+      primary key(owner,trade_key))""")
+    for field in ('signal_conviction','native_proposed_sl','native_proposed_tp',
+                  'normalized_fill_improvement','independently_recorded_quality'):
+        names={r[1] for r in db.execute('pragma table_info(observations)')}
+        if field not in names:
+            db.execute('alter table observations add column '+field+' real')
+    db.commit()
+    return db
+def observed_vectors(db,source,aligned,indexed,brain_symbols):
+    from abutron.brain.signals import N_FEATURES as MARKET_N
+    require(MARKET_N==23 and len(brain_symbols)==26,'CANONICAL_49_SCHEMA_CHANGED')
+    trainer=import_source(TRAINER_MODULE,'v9_owner_net_causal_market_reader')
+    align=trainer.MarketAlign(str(ROOT/'market'),ticks_path='',depth_path='',use_gemma=False)
+    inserted=0;previous=0;unsupported=Counter();with_cost=0
+    for owner,trades in sorted(aligned.items()):
+        for row in trades:
+            if row['account']=='9392':continue
+            sym=row['symbol']
+            require(sym in brain_symbols,'UNREGISTERED_TRADE_SYMBOL')
+            key=source.stable_trade_key(row)
+            fingerprint=source.economic_fingerprint(row)
+            same=db.execute('select economic_fingerprint from observations where owner=? and trade_key=?',
+                            (owner,key)).fetchone()
+            if same:
+                require(same[0]==fingerprint,'HISTORICAL_NATIVE_ECONOMICS_REVISED')
+                prior=db.execute('select cost_breakdown_verified from observations where owner=? and trade_key=?',
+                                 (owner,key)).fetchone()[0]
+                if not prior:
+                    econ=enriched(row,indexed)
+                    if econ['cost_breakdown_verified']:
+                        db.execute('''update observations set gross_usd=?, commission_usd=?,
+                          fee_usd=?,swap_usd=?,cost_breakdown_verified=1,
+                          native_deal_verified=1,exit_reason=?,stop_loss_exit=?,take_profit_exit=?
+                          where owner=? and trade_key=?''',
+                          (econ['gross_usd'],econ['commission_usd'],econ['fee_usd'],
+                           econ['swap_usd'],econ['exit_reason'],int(econ['sl_exited']),
+                           int(econ['tp_exited']),owner,key))
+                previous+=1
+                continue
+            stamp=trainer.parse_time(row['entry_time'])
+            win=align.signal_window(sym,stamp)
+            if win is None:
+                unsupported[(sym,'CAUSAL_MARKET_FEATURES_MISSING')]+=1;continue
+            features=[float(v) for v in win['market_features']]
+            require(len(features)==23 and all(math.isfinite(v) for v in features),
+                    'NATIVE_MARKET_FEATURES_INVALID')
+            vec=features+[float(s==sym) for s in brain_symbols]
+            require(len(vec)==49,'CANONICAL_FEATURE_49_INVALID')
+            economics=enriched(row,indexed)
+            if economics['cost_breakdown_verified']:with_cost+=1
+            net=float(row['pnl']);lots=float(row['lots'])
+            require(math.isfinite(net) and math.isfinite(lots) and lots>0,'ECONOMICS_PNL_OR_VOLUME_INVALID')
+            quality=float(row['entry_quality'])
+            require(math.isfinite(quality) and 0<=quality<=1,'ENTRY_QUALITY_INVALID')
+            db.execute("""insert into observations(
+                 owner,account,trade_key,economic_fingerprint,broker,symbol,direction,
+                 entry_time,exit_time,entry_quality,quality_is_placeholder,
+                 lots,net_usd,net_per_lot,features_json,gross_usd,commission_usd,
+                 fee_usd,swap_usd,cost_breakdown_verified,native_deal_verified,
+                 exit_reason,stop_loss_exit,take_profit_exit)
+                 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (owner,row['account'],key,fingerprint,row['broker'],sym,row['direction'],
+                row['entry_time'],row['exit_time'],quality,int(
+                    row['entry_type']=='BROKER_NATIVE_PAIR_CONFIRMED' and abs(quality-0.5)<1e-8),
+                lots,net,net/lots,json.dumps(vec,separators=(',',':')),
+                economics['gross_usd'],economics['commission_usd'],economics['fee_usd'],
+                economics['swap_usd'],int(economics['cost_breakdown_verified']),
+                int(economics['net_verified_from_native_deals']),
+                economics['exit_reason'],int(economics['sl_exited']),int(economics['tp_exited'])))
+            inserted+=1
+    db.commit()
+    os.chmod(DEST/'observed_native_economics.sqlite3',0o600)
+    return dict(added=inserted,existing=previous,broker_breakdown_added=with_cost,
+                unaligned=dict((str(k),v) for k,v in unsupported.items()))
+def ridge_fit(rows,output_key,alpha=40.0):
+    # 49 canonical network inputs remain unchanged; economic metadata enters
+    # as native labels, not a new feature dimension or made-up fill record.
+    y=np.asarray([r[output_key] for r in rows],float)
+    x=np.asarray([r['vector'] for r in rows],float)
+    require(x.shape==(len(rows),49),'ECONOMIC_49D_WIDTH_INVALID')
+    q=np.asarray([r['quality'] for r in rows],float)
+    isdefault=np.asarray([r['quality_default'] for r in rows],int)
+    conv=np.asarray([r['conviction'] if r['conviction'] is not None else float('nan') for r in rows],float)
+    trust=np.where(isdefault==1,np.where(np.isfinite(conv),0.75+0.5*np.clip(conv,0,1),1.0),0.75+0.5*q)
+    bounds=np.quantile(y,[0.05,0.95]) if len(y)>=20 else np.asarray([y.min(),y.max()])
+    clipped=np.clip(y,bounds[0],bounds[1])
+    scale=np.maximum(x.std(0),0.10)
+    mean=x.mean(0)
+    design=np.column_stack([np.ones(len(x)),np.clip((x-mean)/scale,-5,5)])
+    ridge=np.diag(np.r_[0.,np.repeat(float(alpha),49)])
+    w=np.linalg.solve(design.T@(design*trust[:,None])+ridge,design.T@(clipped*trust))
+    return dict(coeff=w.tolist(),mean=mean.tolist(),scale=scale.tolist(),alpha=alpha,
+                n=len(rows),label=output_key,train_quantiles=[float(z) for z in bounds])
+def predict(model,vector):
+    x=np.asarray(vector,float)
+    require(x.shape==(49,) and np.isfinite(x).all(),'PROSPECTIVE_49_VECTOR_INVALID')
+    return float(np.r_[1.,np.clip((x-np.asarray(model['mean']))/
+        np.asarray(model['scale']),-5,5)]@np.asarray(model['coeff']))
+def read_ledger(db):
+    by=defaultdict(list)
+    query="""select owner,account,trade_key,symbol,direction,entry_time,exit_time,
+       entry_quality,quality_is_placeholder,lots,net_usd,net_per_lot,features_json,
+       commission_usd,fee_usd,swap_usd,cost_breakdown_verified,exit_reason,
+       stop_loss_exit,take_profit_exit,signal_conviction,native_proposed_sl,native_proposed_tp,normalized_fill_improvement,independently_recorded_quality from observations order by exit_time,trade_key"""
+    for v in db.execute(query):
+        (owner,account,key,sym,side,ent,exit,quality,quality_default,lots,net,per_lot,
+         vec,cms,fee,swap,verified,reason,sl,tp,conv,proposed_sl,proposed_tp,improved,true_quality)=v
+        obj=dict(owner=owner,account=account,key=key,symbol=sym,side=side,entry=ent,
+          exit=exit,quality=quality,quality_default=quality_default,lots=lots,net=net,
+          net_per_lot=per_lot,vector=json.loads(vec),commission=cms,fee=fee,swap=swap,
+          cost_verified=bool(verified),exit_reason=reason,sl=sl,tp=tp,conviction=conv,proposed_sl=proposed_sl,proposed_tp=proposed_tp,fill_improvement=improved,true_quality=true_quality)
+        by[owner,sym,side].append(obj)
+    return by
+def build_economic_models(by,brain_symbols):
+    status={};models={}
+    for (owner,sym,side),rows in sorted(by.items()):
+        ordered=sorted(rows,key=lambda z:(z['exit'],z['key']))
+        n=len(ordered)
+        split=max(8,int(n*0.7))
+        train=ordered[:split]
+        train_cutoff=train[-1]['exit']
+        # A trade with entry before the train cutoff is NOT an unseen
+        # post-training event, even if it closed later. Exclude overlaps.
+        test=[r for r in ordered[split:] if r['entry']>train_cutoff]
+        item=dict(n=n,first=ordered[0]['entry'],latest=ordered[-1]['exit'],
+             cost_labels=sum(r['cost_verified'] for r in ordered),
+             exit_reason_labels=sum(bool(r['exit_reason']) for r in ordered),
+             true_entry_quality_labels=sum(r['true_quality'] is not None for r in ordered),
+             recorded_signal_conviction_labels=sum(r['conviction'] is not None for r in ordered),
+             broker_linked_entry_fill_labels=sum(r['fill_improvement'] is not None for r in ordered),
+             historical_actual_net_usd=round(sum(r['net'] for r in ordered),4),
+             historical_winners=sum(r['net']>0 for r in ordered),
+             chronological_test_n=len(test),train_close_cutoff=train_cutoff,
+             validation_earliest_entry=min((r['entry'] for r in test),default=None))
+        if len(train)>=12 and len(test)>=5:
+            fit=ridge_fit(train,'net_per_lot')
+            values=[predict(fit,r['vector']) for r in test]
+            selected=[r for r,p in zip(test,values) if p>0]
+            item.update(test_mae_per_lot=round(float(np.mean(
+                [abs(p-r['net_per_lot']) for p,r in zip(values,test)])),5),
+                selected_executed_n=len(selected),
+                selected_executed_net_usd=round(sum(r['net'] for r in selected),4),
+                all_test_executed_net_usd=round(sum(r['net'] for r in test),4))
+        else:item['state']='INSUFFICIENT_CAUSAL_TRADE_OUTCOMES'
+        if n>=12:
+            full=ridge_fit(ordered,'net_per_lot')
+            known=[r for r in ordered if r['cost_verified']]
+            if len(known)>=8:
+                for r in known:
+                    r['cost_per_lot']=max(0.,-float(r['commission']+r['fee']+r['swap']))/r['lots']
+                full['cost_head']=ridge_fit(known,'cost_per_lot')
+                exits=[r for r in known if r['exit_reason'] is not None]
+                if len(exits)>=8:
+                    for r in exits:
+                        r['sl_indicator']=float(r['sl']);r['tp_indicator']=float(r['tp'])
+                    full['sl_head']=ridge_fit(exits,'sl_indicator')
+                    full['tp_head']=ridge_fit(exits,'tp_indicator')
+            # Original V9 fill-vs-proposal price movement is a measured
+            # entry-execution proxy, distinct from unverifiable 'quality'.
+            # Keep all 49 network input features identical.
+            receipts=[r for r in ordered if r['fill_improvement'] is not None]
+            if len(receipts)>=8:
+                for r in receipts:
+                    r['fill_target']=float(r['fill_improvement'])
+                full['entry_fill_head']=ridge_fit(receipts,'fill_target')
+            models[f'{owner}|{sym}|{side}']=full
+            item['state']='ECONOMIC_RESEARCH_MODEL_TRAINED'
+        status[f'{owner[:12]}|{sym}|{side}']=item
+    for sym in brain_symbols:
+        if not any(key[1]==sym for key in by):
+            status['UNTRAINED|'+sym]=dict(state='NO_NATIVE_CLOSED_TRADE_LABELS',
+                historical_M5_available=True,n=0)
+    return models,status
+def enrich_entry_and_protection(db,archive):
+    """Link original V9 decision and MT5 receipt to archived closed position.
+    Conviction is a recorded signal-confidence proxy, NOT verified entry quality.
+    SL/TP are original proposed geometry, not claimed final broker stop levels.
+    """
+    updated=0
+    for suffix in ('6207','7593','9244'):
+        a=archive['accounts'][suffix]
+        csvpath=ROOT/'owners'/a['owner_hash']/suffix/'closed_trades_verified.csv'
+        with csvpath.open() as f:
+            closed={r['position_id']:r for r in csv.DictReader(f)}
+        engine=Path(f'/var/lib/abutron-v9-production-{suffix}/engine.db')
+        with sqlite3.connect(f'file:{engine}?mode=ro',uri=True) as ro:
+            ro.row_factory=sqlite3.Row
+            receipts=ro.execute("""select r.native_position_ticket,r.mt5_login,
+               r.volume,r.fill_price,r.reconciled_state,
+               r.broker_native_ordercalcprofit_verified,
+               c.symbol,c.direction,c.price,c.entry_quality,c.conviction,
+               c.stop_loss,c.take_profit
+               from order_receipts r join candidates c
+               on c.candidate_id=r.candidate_id
+               where r.native_position_ticket>0 and r.execution_state='ACK'
+               and r.reconciled_state in ('PROTECTED','CLOSED')""").fetchall()
+        for item in receipts:
+            x=dict(item);pos=str(x['native_position_ticket'])
+            row=closed.get(pos)
+            if row is None:continue
+            if not (str(x['mt5_login']).endswith(suffix) and
+                row['symbol']==x['symbol'] and row['direction']==x['direction']
+                and abs(float(row['lots'])-float(x['volume']))<=1e-5):continue
+            confidence=float(x['conviction'])
+            if not math.isfinite(confidence) or not 0<=confidence<=1:continue
+            price=float(x['price']);fill=float(x['fill_price'])
+            sl=float(x['stop_loss']);tp=float(x['take_profit'])
+            if not all(math.isfinite(v) for v in (price,fill,sl,tp)):continue
+            if not ((x['direction']=='BUY' and sl<price<tp)
+               or (x['direction']=='SELL' and tp<price<sl)):continue
+            # A better BUY fill is lower than the proposed price. A better
+            # SELL fill is higher. This is NOT broker-slippage certification.
+            signed_improvement=(price-fill if x['direction']=='BUY'
+                                else fill-price)
+            normalized=signed_improvement/abs(price-sl)
+            key=row['trade_key'];owner=a['owner_hash']
+            match=db.execute("""select cost_breakdown_verified from observations
+                where owner=? and trade_key=?""",(owner,key)).fetchone()
+            if not match or match[0]!=1:continue
+            recorded=float(x['entry_quality'])
+            actual_quality=recorded if 0<recorded<=1 else None
+            db.execute("""update observations set signal_conviction=?,
+               native_proposed_sl=?,native_proposed_tp=?,
+               normalized_fill_improvement=?,
+               independently_recorded_quality=?
+               where owner=? and trade_key=?""",
+               (confidence,sl,tp,normalized,actual_quality,owner,key))
+            updated+=1
+    db.commit()
+    return updated
+
+def main():
+    os.umask(0o077)
+    import fcntl
+    lock=os.open(DEST/'economic-learning.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        source=import_source(ARCHIVE_MODULE,'v9_owner_net_source_authority')
+        archive,_=source.sources()
+        owners,_=source.events(archive)
+        index=source.market_index()
+        valid,_,missing=source.eligible(owners,index)
+        expected=json.loads(MODEL_PATH.read_bytes())['symbol_ids']
+        require(len(expected)==26 and len(set(expected))==26,'V9_EXPECTED_SYMBOL_UNIVERSE_DRIFT')
+        missing_market=[s for s in expected if
+          not any(k[1]==s for k in index)]
+        require(not missing_market,'MISSING_SUPPORTED_M5_HISTORY_'+str(missing_market))
+        native,proof=native_files(),None
+        indexed,proof=fee_lookup(native)
+        db=open_ledger()
+        progress=observed_vectors(db,source,valid,indexed,expected)
+        linked_quality=enrich_entry_and_protection(db,archive)
+        by=read_ledger(db)
+        models,status=build_economic_models(by,expected)
+        totals=db.execute('select account,count(*) from observations group by account').fetchall()
+        require(db.execute('pragma integrity_check').fetchone()[0]=='ok',
+                'ECONOMIC_LEDGER_INTEGRITY_FAILURE')
+        payload=dict(schema='abutron.v9.demo.native_net_economics49.v1',
+          generated_utc=dt.datetime.now(UTC).isoformat(),
+          native_archive_sha256=digest((ROOT/'latest.json').read_bytes()),
+          market_symbols=expected,n_market_symbols=26,
+          n_trade_symbols=len(set(k[1] for k in by)),
+          v9_canonical_input_width=49,
+          owner_partition_count=len(owners),
+          accounts=dict(totals),
+          native_deal_source_proof=proof,
+          new_learning=progress,
+          independently_linked_entry_and_protection_metadata=linked_quality,
+          causal_economic_labels=sum(len(v) for v in by.values()),
+          verified_broker_fee_labels=sum(
+             sum(r['cost_verified'] for r in vals) for vals in by.values()),
+          current_49_net_research_models=len(models),
+          symbol_outcomes=status,
+          no_production_promotion=True,no_live_trading_change=True,
+          no_execution_or_trade_switch_change=True,
+          crash300_historical_learning_included=True,
+          crash300_execution_scope_unchanged=True,
+          experimental_model_not_authorized_as_trade_filter=True,
+          source_label_notes=dict(
+            net='Actual verified MT5 closed-trade PnL including native costs',
+            commission='Detailed original broker deal costs only when independently reconciled',
+            entry_quality='Archive 0.5 is placeholder, not observed independent signal quality',
+            sl_tp='Broker-native DEAL_REASON 4=SL, 5=TP; unknown when unavailable',
+            prediction='Actual executed-side economic outcomes; losing SELL does not imply profitable BUY'))
+        model_payload=dict(schema='abutron.v9.demo.native_net_economics49.candidate.v1',
+            built_utc=payload['generated_utc'],models=models,model_input_symbols=expected,
+            source_archive_sha256=payload['native_archive_sha256'],
+            approved_for_production=False,allow_orders=False)
+        dump(DEST/'models.json',model_payload)
+        payload['model_sha256']=digest((DEST/'models.json').read_bytes())
+        dump(DEST/'latest.json',payload)
+        print(json.dumps(dict(status='NET49_AUTOMATIC_ECONOMICS_LEARNING_SUCCEEDED',
+            accounts=payload['accounts'],native_cost_labels=payload['verified_broker_fee_labels'],
+            economic_labels=payload['causal_economic_labels'],symbols=len(expected),
+            symbols_with_outcomes=payload['n_trade_symbols'],models=len(models),
+            new_records=progress['added'], production_promoted=False),sort_keys=True),flush=True)
+    finally:
+        os.close(lock)
+if __name__=='__main__':main()

@@ -1,0 +1,7 @@
+{
+  "schema": "abutron.apex.demo.execution.operator.v1",
+  "approved": true,
+  "environment": "DERIV_DEMO",
+  "source_single_writer_disabled": true,
+  "operator_confirmation": "SOURCE_EXECUTOR_FENCED_AND_DEMO_ONLY"
+}

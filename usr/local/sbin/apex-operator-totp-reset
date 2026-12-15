@@ -1,0 +1,20 @@
+#!/bin/bash
+# Reset (remove) the authenticator for an APEX / Research OS operator. Prints no secrets.
+# Usage: apex-operator-totp-reset <username>   e.g. apex-operator-totp-reset apexadmin
+set -euo pipefail
+U="${1:?usage: apex-operator-totp-reset <username>}"
+D=/home/apexagent/apex-operator-auth
+/opt/apex/apps/agentictrading/.venv/bin/python - "$U" "$D" <<'PY'
+import json,os,sys
+u=sys.argv[1].strip().casefold(); d=sys.argv[2]
+for name in ("totp-enrolled.json","totp-pending.json"):
+    p=os.path.join(d,name)
+    try: data=json.load(open(p))
+    except (OSError,ValueError): continue
+    if data.pop(u,None) is not None:
+        tmp=p+".tmp"; fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+        with os.fdopen(fd,"w") as f: json.dump(data,f)
+        os.replace(tmp,p)
+        import shutil; shutil.chown(p,"apexagent","apexagent")
+print("Authenticator reset for", sys.argv[1], "- next password sign-in will show a new QR code.")
+PY
