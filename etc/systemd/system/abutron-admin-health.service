@@ -1,0 +1,13 @@
+[Unit]
+Description=ABUTRON admin CRM execution & signal health publisher (read-only; writes ui-health.json only)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/abutron-admin-health-publish.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=25
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true

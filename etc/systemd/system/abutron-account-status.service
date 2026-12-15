@@ -1,0 +1,10 @@
+[Unit]
+Description=ABUTRON cent-account balance status writer (read-only on terminal files)
+After=network.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/abutron-v9-native-runtime/account_status_writer.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
