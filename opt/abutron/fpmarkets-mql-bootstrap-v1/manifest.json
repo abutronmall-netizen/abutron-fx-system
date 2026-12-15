@@ -1,0 +1,14 @@
+{
+  "source": "metaquotes_standard_lib_from_fp_failed_terminal",
+  "dirs": [
+    "Include",
+    "Indicators",
+    "Experts/Examples",
+    "Scripts/Examples"
+  ],
+  "file_count": 475,
+  "bytes": <num>,
+  "excluded_large_assets": [],
+  "account_data_copied": false,
+  "scope": "read_only_mt5_standard_library_only; excludes Files/logs/Config/credentials/account caches"
+}
