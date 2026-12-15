@@ -1,0 +1,15 @@
+{
+  "name": "abutron-dcmcp",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@wonderwhy-er/desktop-commander": "0.3.1"
+  }
+}

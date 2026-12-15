@@ -1,0 +1,135 @@
+
+{
+    admin 127.0.0.1:2019
+    email <email>
+    auto_https disable_redirects
+}
+abutronfx.online, www.abutronfx.online {
+    encode zstd gzip
+    header {
+        defer
+        -Server
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Cache-Control "no-store"
+        Strict-Transport-Security "max-age=<num>"
+        Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; upgrade-insecure-requests"
+    }
+    @admin_entry path /admin /admin/
+    redir @admin_entry /account/admin/ 308
+    @client_entry path /client /client/
+    redir @client_entry /account/client/ 308
+    @apex_entry path /apex
+    redir @apex_entry /apex/ 308
+    handle_path /apex/* {
+        header {
+        defer
+            X-Robots-Tag "noindex, nofollow"
+            Cache-Control "no-store"
+        }
+        reverse_proxy 127.0.0.1:18888 {
+            header_up X-Forwarded-Prefix /apex
+        }
+    }
+    # Research OS panel data: signed-in client/admin sessions only (2026-12-12).
+    handle /account/research-os/market-trend.json {
+        forward_auth 127.0.0.1:18890 {
+            uri /account/api/client/me
+            header_up X-APEX-Client-IP {remote_host}
+        }
+        header Cache-Control "no-store"
+        root * /var/www/apex-landing
+        rewrite * /research-os/market-trend.json
+        file_server
+    }
+    handle /research-os/market-trend.json {
+        header Content-Type "application/json; charset=utf-8"
+        respond `{"error":"Sign in to continue."}` 401
+    }
+    handle /account/api/client/* {
+        header Cache-Control "no-store"
+        reverse_proxy 127.0.0.1:18890 {
+            header_up X-APEX-Client-IP {remote_host}
+        }
+    }
+    handle /account/api/* {
+        header Cache-Control "no-store"
+        reverse_proxy 127.0.0.1:18889 {
+            header_up X-APEX-Client-IP {remote_host}
+        }
+    }
+    handle {
+        root * /var/www/apex-landing
+        file_server
+    }
+
+    handle_errors {
+        header {
+            defer
+            -Server
+            X-Content-Type-Options "nosniff"
+            X-Frame-Options "DENY"
+            Referrer-Policy "strict-origin-when-cross-origin"
+            Cache-Control "no-store"
+            Strict-Transport-Security "max-age=<num>"
+            Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; upgrade-insecure-requests"
+            X-Robots-Tag "noindex, nofollow"
+        }
+    }
+}
+api.abutronfx.online {
+    encode gzip zstd
+    header {
+        defer
+        -Server
+        X-Content-Type-Options "nosniff"
+        Cache-Control "no-store"
+        Referrer-Policy "no-referrer"
+        Strict-Transport-Security "max-age=<num>"
+        X-Frame-Options "DENY"
+    }
+    # No public access to internal equity, payments or webhook mutations.
+    @internal path /api/v1/internal/* /api/v1/webhooks/*
+    handle @internal {
+        respond "Not Found" 404
+    }
+    # V7 production backend enforces signed JWT + role and mutation policies.
+    @public path /api/v1/* /health/live /health/ready
+    handle @public {
+        reverse_proxy 127.0.0.1:18110
+    }
+    # Safe service entrypoint; does not bypass broker/CRM authentication.
+    handle / {
+        rewrite * /health/ready
+        reverse_proxy 127.0.0.1:18110
+    }
+    handle {
+        respond "Not Found" 404
+    }
+
+    handle_errors {
+        header {
+            defer
+            -Server
+            X-Content-Type-Options "nosniff"
+            X-Frame-Options "DENY"
+            Referrer-Policy "no-referrer"
+            Cache-Control "no-store"
+            Strict-Transport-Security "max-age=<num>"
+        }
+    }
+}
+
+http://abutronfx.online, http://www.abutronfx.online, http://api.abutronfx.online {
+    header {
+        -Server
+        Strict-Transport-Security "max-age=<num>"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        X-Robots-Tag "noindex, nofollow"
+        defer
+    }
+    redir https://{host}{uri} 308
+}

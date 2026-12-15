@@ -1,0 +1,31 @@
+{
+	admin 127.0.0.1:2019
+	email <email>
+}
+
+abutronfx.online, www.abutronfx.online {
+	root * /var/www/abutron-recovery
+	encode zstd gzip
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow"
+		Cache-Control "no-store"
+		Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	}
+
+	file_server
+}
+
+api.abutronfx.online {
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+	}
+	respond "Abutron API is temporarily unavailable" 503
+}
