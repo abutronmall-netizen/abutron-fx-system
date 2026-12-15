@@ -1,0 +1,11 @@
+[Unit]
+Description=Evaluate FP Markets DEMO 1636 V9 preflight
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=1min
+AccuracySec=2s
+Unit=abutron-v9-production-fp-1636.service
+
+[Install]
+WantedBy=timers.target

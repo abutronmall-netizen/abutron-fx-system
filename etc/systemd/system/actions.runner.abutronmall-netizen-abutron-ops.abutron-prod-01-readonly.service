@@ -1,0 +1,14 @@
+[Unit]
+Description=GitHub Actions Runner (abutronmall-netizen-abutron-ops.abutron-prod-01-readonly)
+After=network-online.target
+
+[Service]
+ExecStart=/var/lib/abutron-gh-runner/actions-runner/runsvc.sh
+User=abutrongha
+WorkingDirectory=/var/lib/abutron-gh-runner/actions-runner
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=multi-user.target

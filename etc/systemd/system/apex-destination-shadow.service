@@ -1,0 +1,19 @@
+[Unit]
+Description=ABUTRONFX APEX local non-trading signal audit
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/apex/runtime/apex_destination_shadow.py
+WorkingDirectory=/opt/apex/runtime
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=apex-shadow
+ReadWritePaths=/var/lib/apex-shadow
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=125M
+UMask=0027
+StandardOutput=journal
+StandardError=journal

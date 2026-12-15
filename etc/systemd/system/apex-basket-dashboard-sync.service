@@ -1,0 +1,18 @@
+[Unit]
+Description=APEX read-only source broker snapshot -> destination dashboard
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /usr/local/libexec/apex-basket-dashboard-sync.py
+TimeoutStartSec=40
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/var/lib/apex /opt/apex/runtime
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectControlGroups=true

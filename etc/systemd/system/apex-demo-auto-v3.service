@@ -1,0 +1,24 @@
+[Unit]
+Description=APEX independent 13-symbol Deriv DEMO controller v3 (individual USD SL/TP)
+After=network.target apex-mt5-market.service apex-mt5-account.service
+ConditionPathExists=/opt/apex/runtime/apex_demo_auto_v3.py
+ConditionPathExists=/var/lib/apex/migration-gates/BROKER_AND_POSITION_HANDOVER_APPROVED
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/apex/runtime
+Environment=HOME=/home/apexmt5
+Environment=DISPLAY=:1
+Environment=WINEPREFIX=/home/apexmt5/.mt5
+Environment=WINEARCH=win64
+Environment=WINEDEBUG=-all
+ExecStart=/bin/bash /opt/apex/runtime/apex_demo_root_driver_v3.sh --cycle
+TimeoutStartSec=125
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/tmp /opt/apex/runtime/demo-feed /var/lib/apex/demo-execution /var/lib/apex/mt5-market /home/apexmt5
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectControlGroups=true

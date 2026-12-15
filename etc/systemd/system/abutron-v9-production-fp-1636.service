@@ -1,0 +1,23 @@
+[Unit]
+Description=ABUTRON V9 FP Markets DEMO 1636 preflight
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/abutron-v9-release-206c728-native
+StateDirectory=abutron-v9-production-fp-1636
+StateDirectoryMode=0700
+UMask=0077
+Environment=PYTHONPATH=/opt/abutron-v9-release-206c728-native/src
+Environment=ABUTRON_AGENTIC_ENGINE=true
+Environment=ABUTRON_FP_QA_ROOT=/var/lib/private/abutron-client-mt5-80cf848587fcec6311dd93560c1c46c6
+Environment=ABUTRON_FP_FEED_FILES=/var/lib/private/abutron-client-mt5-80cf848587fcec6311dd93560c1c46c6/terminal/MQL5/Files
+Environment=ABUTRON_FP_DATA_ROOT=/var/lib/abutron-v9-production-fp-1636
+Environment=ABUTRON_DATA_ROOT=/var/lib/abutron-v9-production-fp-1636
+Environment=ABUTRON_FP_COST_REPORT=/var/lib/abutron-v9-production-fp-1636/native-cost-report.json
+Environment=ABUTRON_FP_OWNER_REPORT=/var/lib/abutron-v4-broker-crm-supervisor-6207/customer-wide-risk-evidence.json
+Environment=ABUTRON_FP_PER_TRADE_PCT=0.10
+Environment=ABUTRON_FP_PORTFOLIO_CAP_PCT=20.0
+Environment=ABUTRON_PORTFOLIO_CAP_PCT=0.20
+ProtectSystem=strict
+ExecStart=/opt/abutron-v9-brain/.venv-a88f373/bin/python -B /usr/local/lib/abutron-v9/fp_agentic_preflight.py --account 1636

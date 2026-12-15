@@ -1,0 +1,22 @@
+[Unit]
+Description=APEX customer MT5 one-time email authorization sender (no trading)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/abutron/v7-email.env
+ExecStart=/usr/bin/python3 -B /opt/apex-client-portal/apex_mt5_otp_mailer.py
+NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/apex-signup
+MemoryMax=128M
+TimeoutStartSec=25

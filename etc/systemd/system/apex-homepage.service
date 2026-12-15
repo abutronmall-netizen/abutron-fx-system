@@ -1,0 +1,26 @@
+[Unit]
+Description=APEX HTTPS homepage backend (read-only web dashboard, no order endpoint)
+After=network.target
+
+[Service]
+Type=simple
+User=apexagent
+Group=apexagent
+WorkingDirectory=/opt/apex/runtime
+Environment=HOME=/home/apexagent
+Environment=PYTHONPATH=/opt/apex/runtime
+ExecStart=/opt/apex/apps/agentictrading/.venv/bin/python -m uvicorn apex_ui.app:app --host 127.0.0.1 --port 18888 --no-access-log
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/home/apexagent
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

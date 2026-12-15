@@ -1,0 +1,30 @@
+[Unit]
+Description=APEX isolated customer MT5 private verification gateway (no trading)
+Requires=apex-mt5-private-gateway.socket
+After=apex-mt5-private-gateway.socket
+[Service]
+Type=exec
+User=abutron_mt5_verify
+Group=abutron_mt5_verify
+UMask=0077
+WorkingDirectory=/var/lib/abutron-mt5-verify
+ExecStart=/usr/bin/python3 -B /opt/apex-mt5-private/gateway.py
+Environment=APEX_PRIVATE_MT5_ALLOW_VERIFY=0
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/abutron-mt5-verify
+MemoryMax=320M
+TasksMax=50
+TimeoutStopSec=8
+StandardOutput=null
+StandardError=journal

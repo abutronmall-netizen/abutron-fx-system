@@ -1,0 +1,30 @@
+[Unit]
+Description=APEX client login and broker verification intake (non-trading)
+After=network.target apex-signup.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=apexsignup
+Group=apexsignup
+WorkingDirectory=/opt/apex-client-portal
+ExecStart=/usr/bin/python3 -B /opt/apex-client-portal/server.py
+Environment=APEX_CLIENT_STATE_DIR=/var/lib/apex-signup
+Environment=APEX_CLIENT_PORT=18890
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+ReadWritePaths=/var/lib/apex-signup
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

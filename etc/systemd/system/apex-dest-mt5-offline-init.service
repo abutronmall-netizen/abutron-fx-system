@@ -1,0 +1,26 @@
+[Unit]
+Description=APEX destination MT5 Wine prefix offline initialization (no broker orders)
+After=apex-xvfb.service
+Requires=apex-xvfb.service
+
+[Service]
+Type=oneshot
+User=apexmt5
+Group=apexmt5
+WorkingDirectory=/home/apexmt5/mt5-work
+Environment=HOME=/home/apexmt5
+Environment=DISPLAY=:1
+Environment=WINEPREFIX=/home/apexmt5/.mt5
+Environment=WINEARCH=win64
+Environment=WINEDEBUG=-all
+Environment=WINEDLLOVERRIDES=mscoree,mshtml=
+ExecStart=/opt/abutron/mt5-verifier-runtime/bin/wineboot -u
+TimeoutStartSec=165
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/home/apexmt5 /tmp
+PrivateTmp=false
+UMask=0077
+StandardOutput=null
+StandardError=journal
