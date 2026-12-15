@@ -1,0 +1,22 @@
+[Unit]
+Description=ABUTRON 0512 MA-cross SHADOW (LOG ONLY, virtual trades, NO ORDERS, no broker access)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -B /opt/abutron-shadow-macross-0512-20261202T060606Z/macross_shadow.py
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/abutron-shadow-macross-0512-20261202T060606Z/data
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=200M
+TasksMax=8
+TimeoutStartSec=25s

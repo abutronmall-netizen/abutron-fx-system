@@ -1,0 +1,9 @@
+[Unit]
+Description=MOM-H4 XAUUSD check for IC DEMO 9310 at :07 and :37 (a few minutes after each H4 close; outside the blocked minutes)
+[Timer]
+OnCalendar=*-*-* *:07,37:00
+AccuracySec=1s
+Persistent=false
+Unit=abutron-mom-h4-gold-9310.service
+[Install]
+WantedBy=timers.target

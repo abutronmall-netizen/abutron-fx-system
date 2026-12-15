@@ -1,0 +1,33 @@
+[Unit]
+Description=ABUTRON FP0512 Issue39 QA v2 isolated FP broker-native server catalogue (NO TRADES)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-issue39-fp0512-native-qa/worker_v2.py
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-issue39-fp0512-native-qa-v2
+RuntimeDirectory=abutron-issue39-fp0512-native-qa-v2
+LoadCredentialEncrypted=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue39-fp0512-native-qa/worker_v2.py
+Restart=no
+RuntimeMaxSec=265
+TimeoutStartSec=40s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200

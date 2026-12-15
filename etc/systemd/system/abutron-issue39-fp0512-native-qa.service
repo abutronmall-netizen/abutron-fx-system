@@ -1,0 +1,32 @@
+[Unit]
+Description=ABUTRON Issue39 isolated FP DEMO 0512 native-event runtime QA (HISTORICAL ACK ONLY; NO TRADING)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-issue39-fp0512-native-qa/worker.py
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-issue39-fp0512-native-qa
+RuntimeDirectory=abutron-issue39-fp0512-native-qa
+LoadCredentialEncrypted=<REDACTED>
+LoadCredential=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue39-fp0512-native-qa/worker.py
+Restart=no
+RuntimeMaxSec=265
+TimeoutStartSec=40s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200

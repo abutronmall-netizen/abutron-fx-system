@@ -1,0 +1,34 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 isolated official Chandelier Option C trail-fix QA (trading OFF)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-issue44-fp0512-native-qa/worker_trailfix_optionc.py
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-issue44-fp0512-optionc-trailfix-qa
+RuntimeDirectory=abutron-issue44-fp0512-optionc-trailfix-qa
+LoadCredentialEncrypted=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue44-fp0512-native-qa/worker_trailfix_optionc.py
+Restart=no
+RuntimeMaxSec=240
+TimeoutStartSec=45s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200

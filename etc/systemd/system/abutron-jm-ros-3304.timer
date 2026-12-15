@@ -1,0 +1,11 @@
+[Unit]
+Description=Evaluate the JM LIVE 3304 Research OS lineup (LOG-ONLY) every 30 s
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+Unit=abutron-jm-ros-3304.service
+
+[Install]
+WantedBy=timers.target

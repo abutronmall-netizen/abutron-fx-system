@@ -1,0 +1,12 @@
+[Unit]
+Description=ABUTRON FP DEMO 0512 continuous original broker-native ledger check
+
+[Timer]
+OnBootSec=55s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+Unit=abutron-issue22-fp0512-inception-ledger-ro.service
+
+[Install]
+WantedBy=timers.target

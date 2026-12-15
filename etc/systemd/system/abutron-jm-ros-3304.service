@@ -1,0 +1,26 @@
+# JM LIVE 3304 Research OS lineup instance (David Walker 11 Dec 2026 03:17 SAST "I NEED JUST MARKET LIVE TO TRADE RESEARCH OS ALSO").
+# LOG-ONLY (JM_ROS_MODE=LOG_ONLY): evaluates the 9839 lineup plans for JM 3304 and logs lot + USC risk; sends NO orders (no request writer).
+# REVERT: bash /root/backups/jm-ros-3304-*/REVERT.sh
+[Unit]
+Description=ABUTRON Research OS lineup on JustMarkets LIVE 3304 (LOG-ONLY, no orders) - David 11 Dec 2026
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=200M
+TimeoutStartSec=60
+EnvironmentFile=/etc/abutron/jm-ros-3304.env
+WorkingDirectory=/opt/abutron-jm-ros-3304
+StateDirectory=abutron-jm-ros-3304
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 -B /opt/abutron-jm-ros-3304/jm_ros_runner.py

@@ -1,0 +1,36 @@
+[Unit]
+Description=ABUTRON Issue44 two-start isolated FP DEMO broker positions read-only (zero order functions)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-issue47-restart-probe/isolated_two_start_worker_hydrated_final.py
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-issue48-fp0512-hydrated-final
+RuntimeDirectory=abutron-issue48-fp0512-hydrated-final
+LoadCredentialEncrypted=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+LoadCredential=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue47-restart-probe/isolated_two_start_worker_hydrated_final.py
+Restart=no
+RuntimeMaxSec=340
+TimeoutStartSec=45s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the 0512 MA-cross LOG-ONLY shadow every 30 s
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Persistent=false
+Unit=abutron-macross-shadow-0512.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=MACROSS phase B guarded watcher FP DEMO 1636 (EA 0.60 restart only when flat; expires Fri 4 Dec 23:00 SAST)
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /root/staging/macross-rollout-20261202T1125Z/phaseb_watch.sh 1636
+TimeoutStartSec=600

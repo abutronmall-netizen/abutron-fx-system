@@ -1,0 +1,31 @@
+[Unit]
+Description=ABUTRON Issue38 isolated Deriv DEMO 6207 signed-exposure probe (NO ORDER FUNCTIONS)
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/opt/abutron-issue38-exposureqa/ApexNativeExposureProbe.ex5
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=abutron-issue38-deriv6207-exposureqa
+RuntimeDirectory=abutron-issue38-deriv6207-exposureqa
+LoadCredentialEncrypted=<REDACTED>
+ExecStart=/usr/bin/python3 -B /opt/abutron-issue38-exposureqa/worker.py
+Restart=no
+RuntimeMaxSec=205
+TimeoutStartSec=35s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=4800M
+CPUQuota=125%
+TasksMax=200
