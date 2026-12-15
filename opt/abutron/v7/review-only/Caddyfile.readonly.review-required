@@ -1,0 +1,47 @@
+# REVIEW-REQUIRED ONLY. Do NOT install until production mail, PostgreSQL
+# login role, real service process, independent security + rollback are verified.
+# Do not accidentally route to recovery_sandbox ports 18081-18090.
+{
+	admin 127.0.0.1:2019
+	email <email>
+}
+
+abutronfx.online, www.abutronfx.online {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Strict-Transport-Security "max-age=<num>; includeSubDomains"
+	}
+
+	@customer_api path /api/v1/*
+	handle @customer_api {
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:18110 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	handle {
+		root * /var/www/abutron-v7/client
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+api.abutronfx.online {
+	@public_customer_api path /api/v1/*
+	handle @public_customer_api {
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:18110 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle {
+		respond "Resource not available" 404
+	}
+}
