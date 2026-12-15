@@ -1,0 +1,22 @@
+[Unit]
+Description=Abutron Research Cycle LINEUP plan writer (Asia-range + Williams C1b on closed M5 bars; DEMO plans only, no orders) - David 11 Dec 2026
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+RuntimeDirectory=abutron-rc-lineup
+RuntimeDirectoryMode=0750
+Environment=RC_ROS_RUN=/run/abutron-rc-lineup
+Environment=RC_MTF_STAGE_DIR=/run/abutron-rc-lineup
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/opt/abutron-research-cycle/bin/stage-mtf-ic.sh
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/lineup_signals.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=120

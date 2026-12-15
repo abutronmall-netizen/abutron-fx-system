@@ -1,0 +1,39 @@
+# Abutron Research Cycle (nightly). RESEARCH ONLY: reads price history + Research OS bar archive, writes JSON.
+# No broker access, no orders, no network. Demo-only promotion list. Live accounts untouched.
+[Unit]
+Description=Abutron Research Cycle - nightly hypothesis generation, honest walk-forward backtests, strict holdout gate (research only, no orders)
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+Environment=PYTHONPATH=/opt/abutron-research-cycle/vendor
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=RC_STATE=/var/lib/abutron-research-cycle
+Environment=RC_MAX_SECONDS=4800
+Environment=RC_HYPOTHESES=48
+WorkingDirectory=/opt/abutron-research-cycle
+StateDirectory=abutron-research-cycle
+StateDirectoryMode=0755
+ExecStart=/usr/bin/python3 -B /opt/abutron-research-cycle/rc/cycle.py
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+CPUQuota=100%
+MemoryMax=3G
+TimeoutStartSec=5400
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/abutron-research-os
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native

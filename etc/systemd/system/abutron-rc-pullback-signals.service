@@ -1,0 +1,23 @@
+[Unit]
+Description=Abutron Research Cycle PULLBACK-FVG BUY plan writer (strategy B, DEMO plans only, no orders) - David pt637u 11 Dec 2026
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+RuntimeDirectory=abutron-rc-pullback
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/abutron/rc-pullback-fvg.env
+Environment=RC_ROS_RUN=/run/abutron-rc-pullback
+Environment=RC_MTF_STAGE_DIR=/run/abutron-rc-pullback
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/opt/abutron-research-cycle/bin/stage-mtf-ic.sh
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/pullback_signals.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=120

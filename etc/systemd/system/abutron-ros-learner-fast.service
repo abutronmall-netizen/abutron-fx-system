@@ -1,0 +1,18 @@
+[Unit]
+Description=Abutron Research OS fast learner - grades IC demo trades, loss analysis, proposals (never applies)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Nice=10
+CPUQuota=50%
+TimeoutStartSec=600
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/abutron-research-os/learner /run/lock
+WorkingDirectory=/tmp
+ExecStart=/usr/bin/flock -n /run/lock/abutron-ros-learner.lock /opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/ros_learner.py

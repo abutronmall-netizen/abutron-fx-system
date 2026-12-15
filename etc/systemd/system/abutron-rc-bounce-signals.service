@@ -1,0 +1,23 @@
+[Unit]
+Description=Abutron Research Cycle BOUNCE-BUY plan writer (strategy A, DEMO plans only, no orders) - David pt637u/pt638u 11 Dec 2026
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+RuntimeDirectory=abutron-rc-bounce
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/abutron/rc-pullback-fvg.env
+Environment=RC_ROS_RUN=/run/abutron-rc-bounce
+Environment=RC_MTF_STAGE_DIR=/run/abutron-rc-bounce
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/opt/abutron-research-cycle/bin/stage-mtf-ic.sh
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/bounce_signals.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=120

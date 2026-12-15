@@ -1,0 +1,13 @@
+[Unit]
+Description=Research OS panel live publisher - display-only refresh of /research-os/market-trend.json (no ledger, no signals, no orders) - 12 Dec 2026
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ros-panel-live.sh
+RuntimeDirectory=abutron-ros-panel-live
+RuntimeDirectoryMode=0750
+Nice=19
+CPUQuota=25%
+MemoryMax=256M
+TimeoutStartSec=60

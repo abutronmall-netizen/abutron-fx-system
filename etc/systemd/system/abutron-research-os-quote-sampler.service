@@ -1,0 +1,29 @@
+[Unit]
+Description=Abutron Research OS quote sampler (READ-ONLY: JustMarkets + Ultima gold bid/ask -> Research OS feed files; no trade functions)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/abutron-research-os/bin/quote_sampler.py
+Restart=always
+RestartSec=5
+Nice=10
+CPUQuota=15%
+MemoryMax=128M
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-research-os/feeds /var/lib/abutron-research-os/bars-ic-basis
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

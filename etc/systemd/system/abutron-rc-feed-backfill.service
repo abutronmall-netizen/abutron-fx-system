@@ -1,0 +1,17 @@
+[Unit]
+Description=Abutron research-cycle feed backfill: fills M1/M5 holes from the IC Markets MT5 terminals' own history (READ-ONLY on terminals; no orders, no network) - David 11 Dec 2026
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/hcc_backfill.py
+Nice=10
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=420

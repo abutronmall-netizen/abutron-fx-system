@@ -1,0 +1,23 @@
+[Unit]
+Description=Abutron Research Cycle SHADOW bounce-buy logger (strategy A, LOG ONLY, no plans, no orders) - David pt638u 11 Dec 2026
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+RuntimeDirectory=abutron-rc-shadow
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/abutron/rc-pullback-fvg.env
+Environment=RC_ROS_RUN=/run/abutron-rc-shadow
+Environment=RC_MTF_STAGE_DIR=/run/abutron-rc-shadow
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/opt/abutron-research-cycle/bin/stage-mtf-ic.sh
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/shadow_bounce_buy.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=120

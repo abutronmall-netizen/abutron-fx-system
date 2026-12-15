@@ -1,0 +1,21 @@
+[Unit]
+Description=Abutron Research Cycle MTF plan writer (H4 direction / H1 confirmation / M15 entry; DEMO plans only, no orders) - ros-mtf, David t591u
+After=network.target
+
+[Service]
+Type=oneshot
+User=researchos
+Group=researchos
+RuntimeDirectory=abutron-rc-mtf
+RuntimeDirectoryMode=0750
+Environment=RC_ROS_RUN=/run/abutron-rc-mtf
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/opt/abutron-research-cycle/bin/stage-mtf-ic.sh
+ExecStart=/opt/abutron-research-os/venv/bin/python -B /opt/abutron-research-cycle/rc/mtf_signals.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/abutron-research-cycle
+TimeoutStartSec=240
