@@ -1,0 +1,20 @@
+[Unit]
+Description=ABUTRON setup alerts for David's manual XAUUSD checklist (LOG-ONLY, no orders, no network)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/abutron-smc/venv/bin/python -B /opt/abutron-setup-alerts/setup_alerts.py
+Restart=always
+RestartSec=20
+Nice=10
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/abutron-setup-alerts
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+# APEX DEMO-only Deriv broker portal; original frontend image unchanged.
+services:
+  frontend:
+    volumes:
+      - /opt/apex/deriv-portal/apex-default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - /run/apex-deriv:/run/apex-deriv:ro

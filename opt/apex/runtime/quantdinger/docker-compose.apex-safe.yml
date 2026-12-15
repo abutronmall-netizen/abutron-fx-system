@@ -1,0 +1,14 @@
+# APEX Stage 2: configuration-only safety overlay; not a new trading engine.
+# No order-capable runtime is started in Stage 2.
+services:
+  backend:
+    environment:
+      STRATEGY_COMMANDS_ENABLED: "false"
+      AGENT_LIVE_TRADING_ENABLED: "false"
+      LIVE_TRADING_WS_ORDER_ENTRY: "false"
+      ENABLE_PENDING_ORDER_WORKER: "false"
+      ENABLE_PRIVATE_EXECUTION_STREAMS: "false"
+      ALLOW_LOCAL_DESKTOP_BROKERS: "false"
+      CELERY_TASKS_ENABLED: "false"
+      KAFKA_EVENT_PUBLISH_ENABLED: "false"
+      MARKET_CATALOG_AUTO_SYNC: "false"
