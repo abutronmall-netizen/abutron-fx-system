@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Native read-only pg_dump piped directly to authenticated encrypted GPG backup.
+# No plaintext database copy on disk; LOCAL ONLY, not disaster-recovery proof.
+set -Eeuo pipefail
+umask 077
+test "$(id -u)" -eq 0
+DB=abutron_v7_release_store
+DIR=/var/backups/abutron-v7
+KEY=/etc/abutron/v7-backup-passphrase
+GNUPGHOME="$DIR/.gnupg"
+test "$(stat -c '%a %U:%G' "$KEY")" = '600 root:root'
+test "$(stat -c '%a %U:%G' "$DIR")" = '700 root:root'
+install -d -o root -g root -m 0700 "$GNUPGHOME"
+systemctl is-active --quiet postgresql
+FREE_KIB="$(df --output=avail -k "$DIR" | tail -1)"
+test "$FREE_KIB" -gt <num> || { echo 'BACKUP_DISK_LOW'; exit 1; }
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT="$DIR/abutron-v7-$STAMP.pgdump.gpg"
+test ! -e "$OUT"
+done_ok=0
+trap 'if [ "$done_ok" != 1 ]; then rm -f "$OUT" "$OUT.sha256"; fi' EXIT
+runuser -u postgres -- /usr/bin/pg_dump --format=custom --no-owner --no-acl --dbname="$DB" \
+  | gpg --batch --no-tty --homedir "$GNUPGHOME" --pinentry-mode loopback \
+    --passphrase-file "$KEY" --cipher-algo AES256 --symmetric --output "$OUT"
+chmod 600 "$OUT"
+gpg --batch --quiet --no-tty --homedir "$GNUPGHOME" --pinentry-mode loopback \
+  --passphrase-file "$KEY" --decrypt "$OUT" \
+  | /usr/bin/pg_restore --list >/dev/null
+test -s "$OUT"
+sha256sum "$OUT" > "$OUT.sha256"
+chmod 600 "$OUT.sha256"
+done_ok=1
+echo 'V7_ENCRYPTED_LOCAL_BACKUP_PASS; OFFHOST_NOT_CONFIGURED'

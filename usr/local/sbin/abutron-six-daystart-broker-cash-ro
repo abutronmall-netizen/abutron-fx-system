@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""ABUTRON verified native day-start cash balance reconstruction; NOT equity peaks.
+READ ONLY. Day-start balance at 00:00 UTC is derived from sampled broker-native
+deal cashflows and current balance. The independently authenticated Deriv
+HistorySelect(0) fullrange funding and trade report is now required.
+"""
+from __future__ import annotations
+import datetime as dt
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+ROOT=Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+OUT=ROOT/"six-account-native-daystart-cash-audit.json"
+RISK=ROOT/"customer-wide-risk-evidence.json"
+FIN=ROOT/"six-broker-native-history-reconciliation.json"
+DERIV_THREE_ALLTIME=ROOT/"deriv-three-native-fullrange-financial-history.json"
+PRIV=Path("/var/lib/private")
+FP_ACCTS=[("0512","35b81a287b6a030f2f46ff426b135e6c","<num>"),
+          ("1636","80cf848587fcec6311dd93560c1c46c6","<num>")]
+DERIV_ACCTS=[("6207","<num>"),("7593","<num>"),("9244","202699244")]
+
+def load(p,ttl=205):
+    if p.is_symlink() or not p.is_file() or not -4<=time.time()-p.stat().st_mtime<=ttl:
+        raise ValueError("NATIVE_SOURCE_MISSING_STALE_OR_LINKED")
+    j=json.loads(p.read_text())
+    if not isinstance(j,dict):raise ValueError("INVALID_NATIVE_JSON")
+    return j
+
+def native_file(p,ttl=205):
+    if p.is_symlink() or not p.is_file() or not -5<=time.time()-p.stat().st_mtime<=ttl:
+        raise ValueError("NATIVE_FILE_MISSING_OR_STALE")
+    return p.read_text(encoding="utf-8-sig").splitlines()
+
+def money(s):
+    x=Decimal(str(s))
+    if not x.is_finite():raise ValueError("NATIVE_MONEY_NOT_FINITE")
+    return x
+
+def native_deriv(suffix,login,report,day_start):
+    base=PRIV/("abutron-native-readonly-mt5-"+suffix)
+    h=load(base/"worker-health.json",70)
+    n=h.get("nonce")
+    if (h.get("account_suffix")!=suffix or h.get("status")!="CONNECTED"
+        or h.get("broker_session_identity_verified") is not True
+        or h.get("native_history_source_authenticated") is not True
+        or type(n)!=str or len(n)!=32):
+        raise ValueError("DERIV_INDEPENDENT_BROKER_HISTORY_NOT_CONNECTED")
+    lines=native_file(base/"terminal/MQL5/Files"/
+          ("ABUTRON_APEX_DEAL_HISTORY_V2_"+n+".tsv"))
+    if lines[:4]!=["ABUTRON_APEX_DEAL_HISTORY_V2",n,login,"Deriv-Demo"]:
+        raise ValueError("DERIV_DEAL_HEADER_NOT_ACCOUNT_BOUND")
+    rows=[]
+    for l in lines[7:]:
+        f=l.split("\t")
+        if len(f)!=15 or int(f[4]) not in (0,1):
+            raise ValueError("DERIV_HISTORY_FILE_NONTRADE_UNEXPECTED")
+        event_time=int(f[3])
+        amount=sum((money(f[i]) for i in [11,12,13,14]),Decimal("0"))
+        rows.append((event_time,amount))
+    if len(rows)!=report["native_deals_in_window"] or not report["selected_window_entry_exit_reconciled"]:
+        raise ValueError("DERIV_NATIVE_CLOSED_DEALS_DIVERGED")
+    balance=money(report["current_broker_balance_usd"])
+    since=sum((val for stamp,val in rows if stamp>=day_start),Decimal("0"))
+    result={"broker":"Deriv","account_suffix":suffix,
+            "selected_window_deals":len(rows),
+            "selected_window_trades_after_utc_daystart":sum(t>=day_start for t,_ in rows),
+            "trade_only_daystart_balance_estimate_usd":float(balance-since),
+            "current_broker_balance_usd":float(balance),
+            "missing_deposit_withdrawal_deals_possible":True,
+            "verified_daystart_cash_balance":False,
+            "verified_native_intraday_peak_equity":False,
+            "reason":"DERIV_NATIVE_EXPORT_SKIPS_CASHFLOW_DEAL_TYPES"}
+    # All three signed no-order native brokers now export HistorySelect(0),
+    # funding and all returned trade deals. Never infer missing transactions.
+    source=load(DERIV_THREE_ALLTIME,205)
+    if (source.get("schema")!="abutron.three_deriv.native_allrange_funding_and_trade.ro.v1"
+        or source.get("three_native_select_from_zero_fullrange_proved") is not True
+        or source.get("three_native_funding_and_trade_cashflow_balance_reconciled") is not True
+        or source.get("automatic_execution_enabled") is not False
+        or source.get("orders_submitted")!=0):
+        raise ValueError("DERIV_THREE_FULLRANGE_PROOF_INVALID")
+    matches=[x for x in source.get("accounts",[])
+             if x.get("account_suffix")==suffix]
+    if len(matches)!=1:raise ValueError("DERIV_FULLRANGE_ACCOUNT_UNMATCHED")
+    full=matches[0]
+    if (full.get("history_query_from_unix_epoch_zero") is not True
+        or full.get("all_returned_deals_cashflow_to_balance_proved") is not True
+        or full.get("fullrange_contains_exact_prior_window") is not True
+        or full.get("native_broker_true_intraday_equity_peak_proved") is not False
+        or abs(money(full.get("native_broker_cash_balance_usd"))-balance)>Decimal(".01")):
+        raise ValueError("DERIV_FULLRANGE_BROKER_CASH_OR_WINDOW_NOT_MATCHED")
+    result.update({
+        "utc_daystart_reconstructed_cash_balance_usd":
+              full["utc_daystart_native_cash_balance_usd"],
+        "verified_daystart_cash_balance":True,
+        "daystart_cash_source":"SIGNED_NATIVE_HISTORYSELECT_ZERO_DEPOSITS_AND_TRADE_DEALS",
+        "full_range_native_deals":full["native_broker_fullrange_deals"],
+        "funding_in_native_history_usd":full["funding_cashflow_usd"],
+        "reason":"DERIV_FULLRANGE_FUNDED_CASHFLOW_BALANCE_RECONCILED",
+        "true_broker_lifetime_coverage_beyond_server_records_proved":False})
+    return result
+
+def native_fp(suffix,cid,login,report,day_start):
+    base=PRIV/("abutron-client-mt5-"+cid)
+    h=load(base/"worker-health.json",60)
+    n=h.get("nonce")
+    if h.get("status")!="CONNECTED" or h.get("id")!=cid or h.get("broker")!="FP Markets":
+        raise ValueError("FP_WORKER_IDENTITY_INVALID")
+    lines=native_file(base/"terminal/MQL5/Files"/
+          ("ABUTRON_FP_ACCOUNT_HISTORY_V101_"+n+".txt"),180)
+    if (lines[:6]!=["ABUTRON_FP_ACCOUNT_HISTORY_V1",n,lines[2],
+                    "FPMarketsSC-Demo",login,"DEMO"]
+        or lines[8]!="USD" or lines[19]!="BROKER_NATIVE_NO_ORDER_FUNCTIONS"
+        or lines[-1]!="END\t"+lines[14]+"\t"+lines[15]+"\t"+lines[16]):
+        raise ValueError("FP_NATIVE_DEAL_FOOTER_OR_IDENTITY_INVALID")
+    records=[]
+    pos,pending,total=map(int,lines[14:17])
+    if pos<0 or pos>25 or pending!=0 or total<0:
+        raise ValueError("FP_NATIVE_DAYSTART_POSITION_OR_PENDING_INVALID")
+    all_rows=lines[20:-1]
+    positions=[x for x in all_rows if x.startswith("P\t")]
+    deals=[x for x in all_rows if x.startswith("D\t")]
+    if len(positions)!=pos or len(deals)!=total or len(all_rows)!=pos+total:
+        raise ValueError("FP_NATIVE_DAYSTART_HISTORY_RECORD_COUNT_INVALID")
+    records=[]
+    for l in deals:
+        cols=l.split("\t")
+        if len(cols)!=15 or cols[0]!="D":
+            raise ValueError("FP_NATIVE_DEAL_RECORD_INVALID")
+        when=int(cols[4])
+        flow=sum((money(cols[i]) for i in (11,12,13,14)),Decimal("0"))
+        records.append((when,flow,int(cols[5])))
+    current=money(lines[9])
+    if (len(records)!=report["native_deals_in_window"] or
+        abs(current-money(report["current_broker_balance_usd"]))>Decimal(".01") or
+        abs(sum((r[1] for r in records),Decimal("0"))-current)>Decimal(".01") or
+        not report["cashflow_to_current_balance_certified"]):
+        raise ValueError("FP_COMPLETE_WINDOW_CASHFLOW_BALANCE_MISMATCH")
+    day_items=[r for r in records if r[0]>=day_start]
+    since=sum((r[1] for r in day_items),Decimal("0"))
+    start_cash=current-since
+    if start_cash<0:raise ValueError("NEGATIVE_RECONSTRUCTED_DAYSTART_CASH")
+    return {"broker":"FP Markets","account_suffix":suffix,
+            "selected_window_deals":len(records),
+            "native_broker_deals_since_utc_daystart":len(day_items),
+            "utc_daystart_reconstructed_cash_balance_usd":float(start_cash),
+            "current_broker_balance_usd":float(current),
+            "cashflow_balance_ties_to_native_window":True,
+            "utc_daystart_cash_balance_reconstructed_from_complete_selected_window":True,
+            "selected_window_includes_initial_broker_funding":any(r[2]>=2 for r in records),
+            "verified_native_intraday_peak_equity":False,
+            "source_note":"Native MT5 selected-window closed deals and funding; UTC day boundary, not inferred broker-server trading day"}
+
+def supported_native_exposure(risk):
+    """Validate each source account without treating another owner as flat."""
+    expected={("6207","Deriv","DEMO"),("7593","Deriv","DEMO"),
+              ("9244","Deriv","DEMO"),("0512","FP Markets","DEMO"),
+              ("1636","FP Markets","DEMO")}
+    owners=risk.get("owners")
+    if not isinstance(owners,dict):raise ValueError("OWNER_RISK_EVIDENCE_MISSING")
+    seen=set();extra=[]
+    for owner,group in owners.items():
+        if not isinstance(group,dict) or not isinstance(group.get("connections"),list):
+            raise ValueError("OWNER_NATIVE_RISK_GROUP_MALFORMED")
+        for acct in group["connections"]:
+            label=acct.get("account_masked")
+            if not isinstance(label,str) or not label.startswith("••••"):
+                raise ValueError("OWNER_NATIVE_ACCOUNT_LABEL_INVALID")
+            key=(label[-4:],acct.get("broker"),acct.get("environment"))
+            if key in seen:raise ValueError("DUPLICATE_OWNER_NATIVE_MEMBERSHIP")
+            seen.add(key)
+            if key in expected:
+                # A cash-ledger reconstruction uses each account's independent
+                # broker-deal/funding history below, not a different account's
+                # asynchronously published position-risk snapshot. Never call
+                # incomplete open-position risk verified: include it explicitly.
+                if (acct.get("connection_status")!="CONNECTED" or
+                    acct.get("current_open_exposure_reconciled") is not True or
+                    type(acct.get("current_open_stop_risk_usd")) not in (int,float)):
+                    extra.append({"account_suffix":label[-4:],"broker":acct.get("broker"),
+                                  "native_risk_evidence":"SUPPORTED_ACCOUNT_OPEN_RISK_UNVERIFIED"})
+            else:extra.append({"account_suffix":label[-4:],"broker":acct.get("broker"),
+                               "native_risk_evidence":"UNVERIFIED_NOT_SAMPLED"})
+    if not expected.issubset(seen):raise ValueError("SUPPORTED_NATIVE_ACCOUNT_NOT_FOUND")
+    return extra
+
+def inspect():
+    now=time.time()
+    day=dt.datetime.fromtimestamp(now,dt.timezone.utc).date()
+    midnight=int(dt.datetime.combine(day,dt.time(0),dt.timezone.utc).timestamp())
+    risk=load(RISK,145)
+    fin=load(FIN,205)
+    if (fin.get("five_demo_native_trade_windows_reconciled") is not True or
+        fin.get("fp_two_demo_balance_cashflows_reconciled") is not True):
+        raise ValueError("SUPPORTED_NATIVE_HISTORY_PARENT_UNVERIFIED")
+    unrelated_unverified=supported_native_exposure(risk)
+    catalog={(x["broker"],x["account_suffix"]):x for x in fin["accounts"]}
+    if len(catalog)!=5:raise ValueError("CRM_ROSTER_CHANGED")
+    accounts=[]
+    for suffix,login in DERIV_ACCTS:
+        accounts.append(native_deriv(suffix,login,catalog["Deriv",suffix],midnight))
+    for suffix,cid,login in FP_ACCTS:
+        accounts.append(native_fp(suffix,cid,login,catalog["FP Markets",suffix],midnight))
+    return {"schema":"abutron.six_account.native_utc_daystart_cash.reconstruction.ro.v1",
+            "checked_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+            "daystart_definition":"00:00 UTC",
+            "daystart_utc":dt.datetime.fromtimestamp(midnight,dt.timezone.utc).isoformat(),
+            "accounts":accounts,
+            "additional_linked_accounts_not_attested":unrelated_unverified,
+            "all_linked_risk_certified":False,
+            "fp_native_daystart_cash_reconstructed":2,
+            "deriv_trade_only_daystart_balance_estimated":0,
+            "deriv_fullrange_daystart_cash_balances_reconstructed":3,
+            "live_cash_history_reconciled":False,
+            "native_true_daystart_equity_certified":False,
+            "native_true_intraday_highwater_certified":False,
+            "complete_account_lifetime_history_certified":False,
+            "current_broker_order_ack_certified":False,
+            "read_only":True,
+            "orders_submitted":0,
+            "execution_enabled":False}
+
+def main():
+    x=inspect()
+    tmp=OUT.parent/(".daystart-cash-"+str(os.getpid())+".tmp")
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,"w") as f:
+            json.dump(x,f,indent=2,sort_keys=True)
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(tmp,OUT)
+    finally:tmp.unlink(missing_ok=True)
+    print(json.dumps({"FP_native_daystart_cash_broker_reconstructed":
+                      x["fp_native_daystart_cash_reconstructed"],
+                      "Deriv_trade_only_estimates":
+                      x["deriv_trade_only_daystart_balance_estimated"],
+                      "true_intraday_equity_peak_certified":False,"orders":0}))
+if __name__=="__main__":sys.exit(main())

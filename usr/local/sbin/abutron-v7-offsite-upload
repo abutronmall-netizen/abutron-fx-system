@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Encrypt at SOURCE via native backup timer; upload ONLY newest ciphertext+SHA.
+# Exits nonzero if OAuth unavailable, archive stale, or cloud readback mismatches.
+set -Eeuo pipefail
+umask 077
+SOURCE=/var/backups/abutron-v7
+TOOL=/usr/local/sbin/abutron-rclone
+CONFIG=/etc/abutron/v7-offsite-rclone.conf
+REMOTE=abutron-v7-writer:
+test "$(id -u)" -eq 0 || { echo ROOT_ONLY_OFFSITE; exit 1; }
+exec 9>/run/lock/abutron-v7-offsite.lock
+flock -n 9 || { echo OFFSITE_ALREADY_RUNNING; exit 1; }
+test "$(stat -c '%a %U:%G' "$CONFIG")" = '600 root:root' || { echo ROOT_OAUTH_REQUIRED; exit 1; }
+test "$(stat -c '%a %U:%G' "$SOURCE")" = '700 root:root' || { echo ROOT_BACKUP_DIR_REQUIRED; exit 1; }
+test "$(stat -c '%a %U:%G' /etc/abutron/v7-backup-passphrase)" = '600 root:root' || { echo ENCRYPTION_KEY_NOT_SEPARATE; exit 1; }
+test -x "$TOOL" || { echo PINNED_ROOT_RCLONE_REQUIRED; exit 1; }
+"$TOOL" lsf "$REMOTE" --config "$CONFIG" --max-depth 1 --contimeout 15s --timeout 40s >/dev/null || { echo OFFSITE_OAUTH_DISCONNECTED; exit 1; }
+LATEST="$(find "$SOURCE" -maxdepth 1 -type f -name 'abutron-v7-*.pgdump.gpg' -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2-)"
+test -n "$LATEST" || { echo ENCRYPTED_LOCAL_BACKUP_NOT_FOUND; exit 1; }
+NAME="$(basename "$LATEST")"
+[[ "$NAME" =~ ^abutron-v7-[0-9]{8}T[0-9]{6}Z\.pgdump\.gpg$ ]] || { echo UNEXPECTED_ARCHIVE_NAME; exit 1; }
+test -f "$LATEST.sha256" && test ! -L "$LATEST" && test ! -L "$LATEST.sha256" || { echo ARCHIVE_OR_HASH_UNSAFE; exit 1; }
+test "$(stat -c '%a %U:%G' "$LATEST")" = '600 root:root' || { echo ARCHIVE_PERMISSIONS_BAD; exit 1; }
+test "$(stat -c '%a %U:%G' "$LATEST.sha256")" = '600 root:root' || { echo HASH_PERMISSIONS_BAD; exit 1; }
+EXPECTED="$(sha256sum "$LATEST" | cut -d' ' -f1)"
+test "$(cut -c1-64 "$LATEST.sha256")" = "$EXPECTED" || { echo LOCAL_SHA_MISMATCH; exit 1; }
+AGE="$(($(date +%s) - $(stat -c %Y "$LATEST")))"
+test "$AGE" -ge 0 && test "$AGE" -le 108000 || { echo LATEST_BACKUP_STALE; exit 1; }
+# Google Drive destination is restricted to a pinned root_folder_id via config.
+"$TOOL" copyto "$LATEST" "$REMOTE$NAME" --immutable --config "$CONFIG" --contimeout 15s --timeout 120s --retries 3 --low-level-retries 4 --drive-chunk-size 8M --log-level ERROR
+"$TOOL" copyto "$LATEST.sha256" "$REMOTE$NAME.sha256" --immutable --config "$CONFIG" --contimeout 15s --timeout 60s --retries 3 --low-level-retries 4 --log-level ERROR
+GOT="$("$TOOL" cat "$REMOTE$NAME" --config "$CONFIG" --contimeout 15s --timeout 120s --retries 2 --log-level ERROR | sha256sum | cut -d' ' -f1)"
+test "$GOT" = "$EXPECTED" || { echo OFFSITE_CIPHERTEXT_READBACK_MISMATCH; exit 1; }
+REMOTE_SHA="$("$TOOL" cat "$REMOTE$NAME.sha256" --config "$CONFIG" --contimeout 15s --timeout 60s --log-level ERROR | cut -c1-64)"
+test "$REMOTE_SHA" = "$EXPECTED" || { echo OFFSITE_SIDECAR_READBACK_MISMATCH; exit 1; }
+echo "V7_ENCRYPTED_OFFSITE_BACKUP_READBACK_PASS archive=$NAME"
+echo 'UPLOAD_CIPHERTEXT_AND_CHECKSUM_ONLY; PASSPHRASE_KEPT_OFF_CLOUD'

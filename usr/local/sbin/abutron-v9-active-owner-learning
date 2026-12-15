@@ -1,0 +1,188 @@
+#!/usr/bin/python3
+"""Continue DEMO V9 brains from actual pinned production model and real broker closes.
+
+Invoked after existing all-owner authenticated causal trainer; no broker APIs,
+orders, CRM mutation, LIVE account mutation, or production model file writes.
+Owner-model manifests are read by the existing V9 DEMO BrainSubstrate.
+"""
+from __future__ import annotations
+import csv,hashlib,importlib.machinery,importlib.util,json,os,subprocess,sys,stat,fcntl,datetime
+from collections import Counter,defaultdict
+from pathlib import Path
+
+ROOT=Path('/var/lib/abutron-v9-eight-account-learning')
+DEST=ROOT/'active-owner-models'
+SOURCE=Path('/usr/local/sbin/abutron-v9-all-owner-causal-candidate-trainer')
+ACTIVE=Path('/opt/abutron-v9-demo-risk-20261121/data/brains/unified_m5')
+BASE_SHA='aa7ba415c5aeb4ff745670632323b203c578e198ee51b15e746577dee09e1d5c'
+PYTHON='/opt/abutron-v9-brain/.venv-a88f373/bin/python'
+TRAINER='/usr/local/lib/abutron-v9-realtrade-feedback/train_from_trades_causal.py'
+SHA=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+def require(ok,code):
+ if not ok:raise ValueError(code)
+def private_file(p):
+ st=p.lstat()
+ require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and
+         st.st_mode&0o077==0,'OWNER_BRAIN_PRIVATE_FILE_INVALID')
+def atomic(p,data):
+ tmp=p.with_name('.'+p.name+'.%d.tmp'%os.getpid())
+ require(not tmp.exists(),'OWNER_BRAIN_TMP_EXISTING')
+ fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+ try:
+  with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+  os.replace(tmp,p)
+ finally:
+  if tmp.exists():tmp.unlink()
+def load_trusted():
+ loader=importlib.machinery.SourceFileLoader('abutron_owner_learning_authority',str(SOURCE))
+ spec=importlib.util.spec_from_loader(loader.name,loader)
+ module=importlib.util.module_from_spec(spec)
+ loader.exec_module(module)
+ return module
+def model_sanity(model,baseline):
+ private_file(model)
+ require(SHA(model)==SHA(model),'OWNER_BRAIN_MODEL_READ_CHANGED')
+ d=json.loads(model.read_bytes())
+ b=json.loads(baseline.read_bytes())
+ require(d.get('unified') is True and d.get('n_features')==49 and
+         d.get('market_features')==b['market_features'] and
+         d.get('feature_version')==b['feature_version'] and
+         d.get('signal_data_version')==b['signal_data_version'] and
+         d.get('symbol_ids')==b['symbol_ids'] and
+         len(d.get('members',[]))==3 and
+         d.get('online',{}).get('updates',0)>=1,
+         'OWNER_BRAIN_MODEL_RUNTIME_SCHEMA_INVALID')
+ return d
+
+def main():
+ os.umask(0o077)
+ require(ROOT.is_dir() and ROOT.stat().st_uid==0 and
+         stat.S_IMODE(ROOT.stat().st_mode)==0o700,
+         'UNTRUSTED_LEARNING_ROOT')
+ baseline=ACTIVE/'nexus_brain.json'
+ require(SHA(baseline)==BASE_SHA,'ACTIVE_PRODUCTION_BASE_MODEL_CHANGED')
+ DEST.mkdir(mode=0o700,exist_ok=True)
+ require(DEST.stat().st_uid==0 and stat.S_IMODE(DEST.stat().st_mode)==0o700,
+         'OWNER_MODEL_DIRECTORY_TRUST_INVALID')
+ source=load_trusted()
+ archive,fp=source.sources()
+ owners,_=source.events(archive)
+ market=source.market_index()
+ aligned,_,missing=source.eligible(owners,market)
+ base_source_digest=SHA(ROOT/'latest.json')
+ status={}
+ for owner,alltrades in sorted(owners.items()):
+  path=DEST/owner; path.mkdir(mode=0o700,exist_ok=True)
+  require(path.stat().st_uid==0 and stat.S_IMODE(path.stat().st_mode)==0o700,
+          'MODEL_OWNER_DIRECTORY_TRUST_INVALID')
+  manifest=path/'latest.json'
+  prior=None
+  full={source.stable_trade_key(z):source.economic_fingerprint(z) for z in alltrades
+        if z['account']!='9392'}
+  require(len(full)==sum(z['account']!='9392' for z in alltrades),
+          'DUPLICATED_NATIVE_STABLE_TRADE_ID')
+  if manifest.exists():
+   private_file(manifest)
+   prior=json.loads(manifest.read_bytes())
+   require(prior.get('schema')=='abutron.v9.active_owner.continuous.demo.v1'
+           and prior.get('owner_hash')==owner
+           and prior.get('active_baseline_sha256')==BASE_SHA
+           and prior.get('mode')=='DEMO_ONLY'
+           and prior.get('live_execution_changed') is False,
+           'OWNER_MODEL_PREVIOUS_CHAIN_INVALID')
+   p=Path(prior['model_path'])
+   require(p.is_relative_to(path/'runs') and p.name=='nexus_brain.json'
+           and p.parent.name=='model' and not p.is_symlink()
+           and SHA(p)==prior['model_sha256'],
+           'OWNER_MODEL_CHECKPOINT_SHA_CHANGED')
+   learned=prior.get('trained_trade_fingerprints',{})
+   require(all(k in full and full[k]==v for k,v in learned.items()),
+           'PREVIOUS_LEARNED_BROKER_ECONOMICS_CHANGED')
+   from_dir=p.parent
+   prev_updates=int(prior['online_updates'])
+  else:
+   from_dir=ACTIVE;prev_updates=0;learned={}
+  fresh=[row for row in aligned[owner] if source.stable_trade_key(row) not in learned]
+  if any(x['account']=='9392' for x in fresh):
+   raise ValueError('LIVE_TRADE_UNEXPECTEDLY_ENTERED_DEMO_CANDIDATE')
+  if not fresh:
+   status[owner[:12]]=dict(status='CURRENT_MODEL_VALID',new_trades=0,
+                           cumulative=len(learned),active_candidate=bool(prior))
+   continue
+  stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+  work=path/'runs'/stamp
+  require(not work.exists(),'DUPLICATE_OWNER_TRAINING_RUN_TIMESTAMP')
+  work.mkdir(parents=True,mode=0o700)
+  trades=source.csvbytes(fresh,source.TRADEFIELDS)
+  atomic(work/'trades.csv',trades)
+  source.runtime_market(fresh,market,work/'market')
+  dest=work/'model';dest.mkdir(mode=0o700)
+  env=dict(os.environ,PYTHONPATH='/opt/abutron-v9-demo-risk-20261121/src',
+           OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',
+           ABUTRON_ENV='demo',ABUTRON_LIVE_TRADING_ENABLED='false',
+           ABUTRON_GEMMA_ENABLED='false',ABUTRON_DATA_ROOT=str(work/'runtime'),
+           PYTHONDONTWRITEBYTECODE='1')
+  command=[PYTHON,'-B',TRAINER,'--trades',str(work/'trades.csv'),
+           '--data',str(work/'market'),'--mode','online',
+           '--lr','0.00001','--ticks','','--depth','',
+           '--in',str(from_dir),'--out',str(dest),
+           '--v50-demo-debias']
+  proc=subprocess.run(command,env=env,capture_output=True,text=True,timeout=360)
+  atomic(work/'trainer.log',(proc.stdout[-7000:]+'\n'+proc.stderr[-4000:]).encode())
+  require(proc.returncode==0,'OWNER_ACTIVE_BRAIN_TRAINER_EXIT_'+str(proc.returncode))
+  result=json.loads((dest/'trade_report_online.json').read_bytes())
+  require(result.get('trained')==len(fresh) and result.get('skipped')==0
+          and result.get('trades_loaded')==len(fresh),
+          'OWNER_ACTIVE_BRAIN_TRAINED_TRADE_COUNT_INVALID')
+  model=dest/'nexus_brain.json'
+  payload=model_sanity(model,baseline)
+  require(payload['online']['updates']==prev_updates+len(fresh),
+          'OWNER_ACTIVE_MODEL_UPDATE_COUNTER_MISMATCH')
+  nowlearned=dict(learned)
+  for row in fresh:
+   key=source.stable_trade_key(row)
+   require(key not in nowlearned,'OWNER_DUPLICATE_LEARNING_TRADE')
+   nowlearned[key]=source.economic_fingerprint(row)
+  # Existing trusted broker candidate market is used for offline
+  # smoke-testing the model. This is not a new broker execution gate.
+  sys.path.insert(0,'/opt/abutron-v9-demo-risk-20261121/src')
+  from abutron.brain.unified import load_unified
+  modelcheck=load_unified(str(dest),mc_samples=4)
+  require(modelcheck is not None,'OWNER_MODEL_UNLOADABLE')
+  info=dict(schema='abutron.v9.active_owner.continuous.demo.v1',
+       owner_hash=owner,mode='DEMO_ONLY',created_utc=datetime.datetime.now(
+          datetime.timezone.utc).isoformat(),
+       active_baseline_sha256=BASE_SHA,
+       source_archive_sha256=base_source_digest,
+       source_native_trade_events=len(alltrades),
+       trained_trade_fingerprints=nowlearned,
+       trained_total=len(nowlearned),
+       new_broker_closed_trades=len(fresh),
+       source_training_csv_sha256=hashlib.sha256(trades).hexdigest(),
+       model_path=str(model),model_sha256=SHA(model),
+       online_updates=payload['online']['updates'],
+       trained_model_n_features=49,
+       learning_rate=0.00001,
+       broker_orders_sent=0,
+       model_available_for_demo=True,
+       live_execution_changed=False)
+  atomic(work/'candidate-manifest.json',json.dumps(info,sort_keys=True,indent=2).encode()+b'\n')
+  atomic(manifest,json.dumps(info,sort_keys=True,indent=2).encode()+b'\n')
+  status[owner[:12]]=dict(status='CURRENT_BASELINE_OWNER_MODEL_TRAINED',
+            new_trades=len(fresh),cumulative=len(nowlearned),
+            model_sha256=info['model_sha256'][:16],
+            online_updates=info['online_updates'])
+  print('ACTIVE_OWNER_DEMO_MODEL_TRAINED',owner[:12],
+        'new',len(fresh),'cumulative',len(nowlearned),flush=True)
+ print(json.dumps(dict(status='ACTIVE_DEMO_OWNER_MODEL_TRAINING_COMPLETED',
+                       owner_models=status,
+                       live_execution_modified=False,orders_sent=0,
+                       production_model_file_modified=False),sort_keys=True),flush=True)
+
+if __name__=='__main__':
+ lock=ROOT/'active-owner-learning.lock'
+ fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+ try:
+  fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  main()
+ finally:os.close(fd)

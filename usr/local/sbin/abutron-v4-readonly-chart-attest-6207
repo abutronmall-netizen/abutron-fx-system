@@ -1,0 +1,266 @@
+#!/usr/bin/python3
+"""ABUTRON 6207: attest the actual production V4 EA attached to the DEMO chart.
+
+Evidence only. This process never edits CRM, changes MT5 inputs, or sends orders.
+A valid chart attachment is NOT a broker order execution authorization.
+"""
+from __future__ import annotations
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+
+CID = "d6fc2524ec373b8d1bc278a8be3ec635"
+LOGIN = "<num>"
+SHA256 = "c8422e0a98f9e02570b6f8b77e5cf890fd66676e1aa3b3cf9f7e552d08322d43"
+ROOT = Path("/var/lib/private/abutron-client-mt5-" + CID)
+TERMINAL = ROOT / "terminal"
+EA = TERMINAL / "MQL5/Experts/ABUTRON/AbutronApexExistingDerivV4_6207.ex5"
+OUTPUT = Path("/var/lib/abutron-v4-broker-crm-supervisor-6207/v4-ro-attachment-evidence.json")
+NAME = "AbutronApexExistingDerivV4_6207"
+CHART = "Volatility 10 Index.0,M1"
+
+
+def read_consistent(path: Path, limit: int) -> tuple[bytes,float]:
+    if path.is_symlink():
+        raise ValueError("SYMLINK")
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if before.st_size < 2 or before.st_size > limit or before.st_mode & 0o022:
+            raise ValueError("UNSAFE_SOURCE")
+        data = stream.read(limit+1)
+        after = os.fstat(stream.fileno())
+    if len(data) != before.st_size or (
+        before.st_ino,before.st_mtime_ns,before.st_size
+    ) != (after.st_ino,after.st_mtime_ns,after.st_size):
+        raise ValueError("RACED_SOURCE")
+    return data,before.st_mtime
+
+
+
+def _active_terminal_session(now: float):
+    """Identify the exact live account-bound terminal64.exe from /proc.
+
+    Only an OnInit AFTER this process start plus CURRENT capability/EA output
+    can attest the running chart. Old logs from other sessions cannot qualify.
+    """
+    matching=[]
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            command=(proc/"cmdline").read_bytes()
+            if not command.split(b"\0",1)[0].lower().endswith(b"terminal64.exe"):
+                continue
+            if (CID.encode() not in command
+                or b"terminal64.exe" not in command
+                or b"/portable" not in command):
+                continue
+            fields=(proc/"stat").read_text().rsplit(")",1)[1].split()
+            ticks=int(fields[19])
+            uptime=float(Path("/proc/uptime").read_text().split()[0])
+            started=time.time()-uptime+ticks/os.sysconf("SC_CLK_TCK")
+            matching.append((int(proc.name),started))
+        except (OSError,ValueError,IndexError):
+            continue
+    if len(matching)!=1:
+        raise ValueError("CURRENT_MT5_PROCESS_NOT_UNIQUE")
+    pid,started=matching[0]
+    if not 5<=now-started<=8*86400:
+        raise ValueError("MT5_PROCESS_START_NOT_VALID")
+    start_date=datetime.fromtimestamp(started,timezone.utc).date()
+    last_date=datetime.fromtimestamp(now,timezone.utc).date()
+    dates=[start_date+timedelta(days=i)
+           for i in range((last_date-start_date).days+1)]
+    return pid,started,dates
+
+
+def _entry_epoch(day, text: str):
+    # MetaTrader UTF-16 journals use: tag,priority,HH:MM:SS.mmm,message
+    stamp=text.split("\t",3)[2]
+    clock=datetime.strptime(stamp,"%H:%M:%S.%f").time()
+    return datetime.combine(day,clock,timezone.utc).timestamp()
+
+
+def _session_has_attached_chart(journal, started, name, chart):
+    """Terminal load must be after actual process start, with no later unload."""
+    target="expert "+name+" ("+chart+") loaded successfully"
+    marker=name+" ("+chart+")"
+    load=[]
+    removed=[]
+    for seq,(day,line) in enumerate(journal):
+        if marker not in line and target not in line:
+            continue
+        epoch=_entry_epoch(day,line)
+        if epoch<started-4:
+            continue
+        if target in line:
+            load.append(seq)
+        if marker in line and any(
+                w in line.lower() for w in (
+                    "removed","unloaded","failed to load")):
+            removed.append(seq)
+    return bool(load) and (not removed or load[-1]>removed[-1])
+
+
+def _current_v4_capability(nonce,now):
+    path=TERMINAL/"MQL5/Files"/(
+        "ABUTRON_APEX_NATIVE_V4_CAPABILITY_"+nonce+".txt")
+    raw,modified=read_consistent(path,2048)
+    lines=raw.decode("utf-8-sig").splitlines()
+    return (len(lines)==10 and
+            lines[:5]==[
+                "APEX_NATIVE_REVISION_FENCED_CAPABILITY_V4",
+                nonce,LOGIN,"Deriv-Demo","DEMO"] and
+            lines[5].isdigit() and lines[6].isdigit() and
+            lines[7:]==[
+                "0.15","OFF_REVISION_CHECK_AT_CONSUME","LIVE_FORBIDDEN"] and
+            -2<=now-modified<=18)
+
+def audit() -> dict:
+    now=time.time()
+    checks={}
+    reasons={}
+    metrics={}
+    try:
+        terminal_pid,started,session_dates=_active_terminal_session(now)
+        metrics["current_terminal_pid"]=terminal_pid
+        metrics["terminal_process_started_utc"]=datetime.fromtimestamp(
+            started,timezone.utc).isoformat()
+    except (OSError,ValueError,IndexError,TypeError):
+        started=now+1
+        session_dates=[]
+    def check(key, valid, reason):
+        checks[key] = valid is True
+        if valid is not True:
+            reasons[key] = reason
+    check("root_owned_inspector",os.geteuid()==0,"ROOT_REQUIRED")
+    nonce=""
+    try:
+        raw,modified=read_consistent(ROOT / "worker-health.json",50_000)
+        h=json.loads(raw)
+        nonce=h.get("nonce","")
+        check("fresh_deriv_6207_demo_worker",
+              h.get("id")==CID and h.get("broker")=="Deriv" and
+              h.get("mode")=="DEMO" and h.get("server")=="Deriv-Demo" and
+              h.get("status")=="CONNECTED" and h.get("heartbeat_fresh") is True and
+              isinstance(nonce,str) and bool(re.fullmatch(r"[a-f0-9]{32}",nonce)) and
+              -2 <= now-modified <= 22,
+              "NATIVE_WORKER_OR_ACCOUNT_PROOF_MISSING")
+    except (OSError,ValueError,TypeError,UnicodeError):
+        check("fresh_deriv_6207_demo_worker",False,"NATIVE_WORKER_UNREADABLE")
+    try:
+        result=subprocess.run(
+            ["/usr/bin/systemctl","is-active","abutron-client-mt5-"+CID+".service"],
+            text=True,capture_output=True,timeout=5,check=False)
+        check("native_worker_unit_active",result.returncode==0 and
+              result.stdout.strip()=="active","NATIVE_WORKER_NOT_ACTIVE")
+    except (OSError,subprocess.TimeoutExpired):
+        check("native_worker_unit_active",False,"NATIVE_WORKER_UNIT_UNAVAILABLE")
+    try:
+        raw,_=read_consistent(EA,250_000)
+        digest=hashlib.sha256(raw).hexdigest()
+        check("exact_v4_release_binary_installed",digest==SHA256,
+              "PRODUCTION_V4_BINARY_HASH_MISMATCH")
+        if digest==SHA256:
+            metrics["release_sha256"]=digest
+    except (OSError,ValueError):
+        check("exact_v4_release_binary_installed",False,"PRODUCTION_V4_BINARY_UNREADABLE")
+    try:
+        # Persistent EA attached on Nov 13 must still be identifiable from
+        # the LIVE process start, not only from the last 48h of journals.
+        journal=[]
+        for day in session_dates:
+            path=TERMINAL/"logs"/(day.strftime("%Y%m%d")+".log")
+            if path.is_file():
+                raw,_=read_consistent(path,5_000_000)
+                journal.append((day,raw))
+        if not journal:raise ValueError("CURRENT_SESSION_JOURNAL_MISSING")
+        lines=[(day,line) for day,raw in journal
+               for line in raw.decode("utf-16").splitlines()]
+        attached=_session_has_attached_chart(lines,started,NAME,CHART)
+        # A current nonce/account-bound V4 capability proves the old OnInit
+        # remains attached NOW; historical journal lines alone are insufficient.
+        capability=bool(nonce) and _current_v4_capability(nonce,now)
+        check("independent_native_mt5_chart_load",attached and capability,
+              "CURRENT_SESSION_V4_LOAD_OR_CAPABILITY_NOT_PROVEN")
+        if attached and capability:
+            metrics["chart"]="Volatility 10 Index.0 / M1"
+            metrics["terminal_journal_sha256"]=hashlib.sha256(
+                b"".join(raw for _,raw in journal)).hexdigest()
+    except (OSError,ValueError,UnicodeError,IndexError):
+        check("independent_native_mt5_chart_load",False,
+              "CURRENT_TERMINAL_JOURNAL_UNAVAILABLE")
+    try:
+        expert_logs=[]
+        for day in session_dates:
+            path=TERMINAL/"MQL5/logs"/(day.strftime("%Y%m%d")+".log")
+            if path.is_file():
+                raw,_=read_consistent(path,5_000_000)
+                expert_logs.extend((day,line)
+                    for line in raw.decode("utf-16").splitlines())
+        if not expert_logs:raise ValueError("CURRENT_SESSION_EXPERT_LOG_MISSING")
+        marker=NAME+" ("+CHART+")"
+        init=[s for day,s in expert_logs
+              if marker in s and
+              "APEX_V2_BRIDGE_READY; automatic order submission input is " in s
+              and _entry_epoch(day,s)>=started-4]
+        # Both native process-session OnInit and CURRENT nonce-bound capability
+        # must be present. This report never claims broker order ACK.
+        capability=bool(nonce) and _current_v4_capability(nonce,now)
+        check("v4_expert_native_oninit_proven",bool(init) and capability,
+              "CURRENT_SESSION_EXPERT_ONINIT_OR_CAPABILITY_NOT_PROVEN")
+        if init and capability:
+            metrics["automatic_order_input_enabled_at_last_init"]=init[-1].rstrip().endswith("true")
+            metrics["expert_init_reported_off"]=init[-1].rstrip().endswith("false")
+    except (OSError,ValueError,UnicodeError,IndexError):
+        check("v4_expert_native_oninit_proven",False,
+              "CURRENT_EXPERT_JOURNAL_UNAVAILABLE")
+    try:
+        metrics["v4_revision_capability_file_present"] = bool(
+            nonce and _current_v4_capability(nonce,now))
+    except (OSError,ValueError,UnicodeError,IndexError):
+        metrics["v4_revision_capability_file_present"] = False
+    good=all(checks.values())
+    return {"schema":"abutron.v4.native.chart_attachment.v2",
+            "checked_utc":datetime.now(timezone.utc).isoformat(),
+            "state":"V4_NATIVE_CHART_ATTACHED" if good else "ATTACHMENT_UNVERIFIED",
+            "checks":checks,"reasons":reasons,"metrics":metrics,
+            "broker_order_ack":False,"handover_authorized":False,
+            "orders_submitted":0,"crm_modified":False,"live_orders_enabled":False}
+
+
+def main():
+    directory=OUTPUT.parent
+    if not directory.is_dir() or directory.is_symlink() or (
+        directory.stat().st_uid != 0 or directory.stat().st_mode & 0o077):
+        raise SystemExit("PRIVATE_ROOT_EVIDENCE_REQUIRED")
+    evidence=audit()
+    fd,name=tempfile.mkstemp(prefix=".v4-attachment-",dir=directory)
+    try:
+        os.fchmod(fd,0o600)
+        with os.fdopen(fd,"w") as stream:
+            json.dump(evidence,stream,sort_keys=True,separators=(",",":"))
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name,OUTPUT)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    print(json.dumps({"state":evidence["state"],
+                      "checks_passed":sum(evidence["checks"].values()),
+                      "checks_total":len(evidence["checks"]),
+                      "automatic_order_input_enabled_at_last_init":
+                          evidence["metrics"].get("automatic_order_input_enabled_at_last_init"),
+                      "broker_order_ack":False,
+                      "reasons":evidence["reasons"]},sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

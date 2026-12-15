@@ -1,0 +1,544 @@
+#!/usr/bin/python3
+"""Durable read-only ABUTRON owner evidence automation status.
+
+Summarizes independently validated collector output, never certifies gaps
+without complete broker proof and never touches CRM, MT5 or risk policy.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import time
+
+BASE=Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+DOCS={
+"equity":(BASE/"owner-equity-observed-seconds.json",110),
+"live9392":(Path("/var/lib/abutron-fp9392-live-history-observer/latest.json"),120),
+"live9392_fullrange":(Path("/var/lib/abutron-fp9392-live-fullrange-proof/latest.json"),120),
+"per_account_equity":(BASE/"per-account-observed-native-equity.json",120),
+"fp_original_archive":(Path("/var/lib/abutron-native-multiaccount-receipt-archive/latest.json"),90),
+"fp0512_reconciliation":(Path("/var/lib/abutron-fp-execution/reconciliation/latest.json"),120),
+"fp1636_reconciliation":(Path("/var/lib/abutron-fp-execution/1636/reconciliation/latest.json"),120),
+"fp1622_reconciliation":(Path("/var/lib/abutron-fp-execution/1622/reconciliation/latest.json"),120),
+"fp2582_reconciliation":(Path("/var/lib/abutron-fp-execution/2582/reconciliation/latest.json"),120),
+"daystart_cash":(BASE/"six-account-native-daystart-cash-audit.json",210),
+"owner_uploaded_statements":(BASE/"owner-provided-history-crosscheck.json",240),
+"archived_ack":(Path("/var/lib/abutron-fp0512-cross-session-ack-audit/latest.json"),160),
+"original_owner_risk":(BASE/"customer-wide-risk-evidence.json",75),
+"original_alltime":(BASE/"six-broker-native-history-reconciliation.json",200),
+"original_ack":(BASE/"two-broker-native-order-ack-audit.json",160),
+}
+OUT=BASE/"owner-evidence-auto-status.json"
+def trusted(path,ttl):
+    if path.is_symlink():raise ValueError("PROOF_SYMLINK_FORBIDDEN")
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        a=os.fstat(fd)
+        if (not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or
+            a.st_mode&0o022 or not 5<a.st_size<<num> or
+            not -4<=time.time()-a.st_mtime<=ttl):
+            raise ValueError("MISSING_STALE_OR_UNTRUSTED_EVIDENCE")
+        b=os.read(fd,<num>)
+        return json.loads(b),hashlib.sha256(b).hexdigest()
+    finally:os.close(fd)
+
+def summarize(d):
+    eq=d["equity"]; live=d["live9392"]; ack=d["archived_ack"]
+    full=d["live9392_fullrange"]
+    owner=d["original_owner_risk"]; history=d["original_alltime"]; a=d["original_ack"]
+    if (owner.get("schema")!="abutron.customer_wide.native_exposure.fail_closed.v1"
+        or eq.get("schema")!="abutron.native_owner_equity_fast_observation.ro.v1"
+        or live.get("schema")!="abutron.fp9392.live_native_window_observer.ro.v1"
+        or full.get("schema")!="abutron.fp9392.live_native_epoch_zero_observer.ro.v1"
+        or ack.get("schema")!="abutron.fp0512.original_prior_session_ack_vs_native_history.ro.v1"):
+        raise ValueError("AUTOMATION_REPORT_SCHEMA_INVALID")
+    if (eq.get("orders_submitted")!=0 or live.get("orders_submitted")!=0
+        or full.get("orders_submitted")!=0 or ack.get("broker_orders_submitted")!=0):
+        raise ValueError("READONLY_OBSERVER_REPORTED_ORDER_SUBMISSION")
+    if (eq.get("all_true_broker_intraminute_peaks_certified") is not False
+        or live.get("broker_full_lifetime_history_certified") is not False
+        or full.get("broker_full_lifetime_history_certified") is not False
+        or full.get("account_inception_independently_certified") is not False
+        or full.get("broker_query_started_at_epoch_zero") is not True
+        or full.get("status")!="BROKER_NATIVE_EPOCH_ZERO_QUERY_VERIFIED"
+        or ack.get("grants_new_trading_or_crm_authority") is not False):
+        raise ValueError("UNEXPECTED_CERTIFICATION_WITHOUT_BROKER_EVIDENCE")
+    if (ack.get("original_archived_native_ack_count",0)
+        !=ack.get("independently_matched_broker_entry_deals")):
+        raise ValueError("ORIGINAL_ACK_BROKER_HISTORY_MISMATCH")
+    blockers=owner.get("blockers",[])
+    if not isinstance(blockers,list):raise ValueError("OWNER_BLOCKERS_INVALID")
+    # Report source gaps without attempting to replace unobservable native proof.
+    sessions=ack.get("session_details",[])
+    if not isinstance(sessions,list):raise ValueError("ACK_SESSION_DETAILS_INVALID")
+    missing_original_ea_evidence=0
+    for session in sessions:
+        n=session.get("missing_original_ea_evidence_count") if isinstance(session,dict) else None
+        if type(n) is not int or n<0:raise ValueError("ACK_EA_EVIDENCE_COUNTS_INVALID")
+        missing_original_ea_evidence+=n
+    # The first sample AFTER UTC midnight is not an exact broker day-start point.
+    near_midnight={}
+    peaks=eq.get("owner_observed_peaks",{})
+    if not isinstance(peaks,dict):raise ValueError("OWNER_EQUITY_OBSERVATIONS_INVALID")
+    for owner_id,snap in peaks.items():
+        if not isinstance(snap,dict):raise ValueError("OWNER_EQUITY_OBSERVATION_INVALID")
+        stamp=dt.datetime.fromisoformat(snap["earliest_observation_utc"])
+        if stamp.tzinfo is None:raise ValueError("OWNER_EQUITY_OBSERVATION_TZ_MISSING")
+        stamp=stamp.astimezone(dt.timezone.utc)
+        delay=int((stamp-stamp.replace(hour=0,minute=0,second=0,microsecond=0)).total_seconds())
+        near_midnight[owner_id]={
+            "first_observation_after_utc_midnight_seconds":delay,
+            "source_generations_observed":snap.get("observed_source_generations"),
+            "max_observation_gap_seconds":snap.get("largest_gap_between_observations_seconds"),
+            "observed_high_water_usd":snap.get("observed_owner_equity_high_water_usd"),
+            "exact_utc_midnight_equity_proven":False,
+            "true_unobserved_intraminute_peak_proven":False}
+    native_account_rows=[]
+    hrows=history.get("accounts",[])+history.get("additional_fp_demo_selected_window_accounts",[])
+    if not isinstance(hrows,list):raise ValueError("DEMO_HISTORY_ACCOUNT_ROWS_INVALID")
+    native_history={r.get("account_suffix"):r for r in hrows if isinstance(r,dict)}
+    groups=owner.get("owners",{})
+    if not isinstance(groups,dict):raise ValueError("OWNER_EVIDENCE_GROUPS_INVALID")
+    for hashed_owner,group in sorted(groups.items()):
+        for account in group.get("connections",[]):
+            suffix=str(account.get("account_masked", ""))[-4:]
+            demo_history=native_history.get(suffix,{})
+            native_account_rows.append({
+                "account_masked":account.get("account_masked"),
+                "broker":account.get("broker"),
+                "environment":account.get("environment"),
+                "owner_hash_prefix":hashed_owner,
+                "current_native_position_set_verified":account.get("current_open_exposure_reconciled") is True,
+                "current_position_evidence":account.get("broker_position_reconciliation_status"),
+                "selected_window_demo_trades_paired":demo_history.get("selected_window_entry_exit_reconciled") is True,
+                "selected_window_demo_cashflows_balance_reconciled":demo_history.get("cashflow_to_current_balance_certified") is True,
+                "live_9392_broker_epoch_zero_query_verified":suffix=="9392" and full.get("broker_query_started_at_epoch_zero") is True,
+                "live_9392_epoch_zero_returned_cashflows_reconcile":suffix=="9392" and full.get("cashflows_reconcile_to_current_balance") is True,
+                "true_historical_daystart_equity_certified":False,
+                "true_intraminute_equity_peak_certified":False,
+                "full_broker_lifetime_history_certified":False,
+                "complete_original_acks_certified":False,
+                "reconciler_blockers":account.get("blockers",[]),
+            })
+    if owner.get("linked_accounts")==8 and len(native_account_rows)!=8:
+        raise ValueError("EIGHT_LINKED_ACCOUNT_EVIDENCE_ROWS_MISSING")
+    return {
+        "schema":"abutron.owner_evidence_automated_status.ro.v1",
+        "checked_at_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+        "native_account_sets":owner.get("native_position_sets_verified"),
+        "linked_accounts":owner.get("linked_accounts"),
+        "unknown_connected_position_sets":owner.get("unknown_connected_position_sets"),
+        "owner_current_risk_status":owner.get("status"),
+        "historical_equity":{
+            "status":"SUBMINUTE_NATIVE_SNAPSHOT_OBSERVATIONS_IN_PROGRESS",
+            "covered_native_account_sets":eq.get("native_account_sets_observed"),
+            "observed_generations":eq.get("stored_distinct_native_observation_generations"),
+            "true_historical_equity_peak_certified":False,
+            "full_daystart_equity_certified":False,
+            "first_observation_after_utc_midnight_per_owner":near_midnight,
+            "source_sha256":eq.get("source_sha256")},
+        "lifetime_history":{
+            "status":"SEVEN_DEMO_WINDOWS_VERIFIED_LIVE_9392_EPOCH_ZERO_QUERY_PROVEN_LIFETIME_NOT_CERTIFIED",
+            "seven_demo_window_account_sets_verified":history.get("seven_demo_selected_window_account_sets_verified") is True,
+            "live_9392_90day_native_window_verified":live.get("status")=="BROKER_NATIVE_90DAY_WINDOW_VERIFIED",
+            "live_9392_broker_deals_90day":live.get("selected_90day_native_deals"),
+            "live_9392_full_range_historyselect_zero_proven":full.get("broker_query_started_at_epoch_zero") is True,
+            "live_9392_broker_returned_fullrange_deals":full.get("broker_returned_fullrange_deals"),
+            "live_9392_returned_cashflows_reconciled_to_balance":full.get("cashflows_reconcile_to_current_balance") is True,
+            "live_9392_independent_inception_statement_verified":False,
+            "live_9392_all_funding_cashflows_proven":False,
+            "live_9392_profile_restarts_without_manual_reattachment_proven":False,
+            "full_broker_lifetime_history_certified":False},
+        "broker_ack":{
+            "status":"PRIOR_ORIGINAL_ACK_BROKER_MATCHES_VERIFIED_NOT_ALL_LIFETIME",
+            "prior_sessions_checked":ack.get("prior_sessions_verified"),
+            "original_archived_acks":ack.get("original_archived_native_ack_count"),
+            "broker_native_entry_deals_independently_matched":ack.get("independently_matched_broker_entry_deals"),
+            "latest_new_fp0512_ack_independently_verified":a.get("broker_execution_ack_for_new_fp0512_order") is True,
+            "original_ea_evidence_files_still_missing":missing_original_ea_evidence,
+            "complete_lifetime_ack_certification":False},
+        "customer_wide_execution_certified":owner.get("customer_wide_risk_certified") is True,
+        "customer_wide_evidence_blockers":blockers,
+        "per_account_evidence":native_account_rows,
+        "automatic_recovery_prerequisites":{
+            "historical_equity":"BROKER_NATIVE_HISTORICAL_EQUITY_AT_UTC_DAYSTART_AND_UNOBSERVED_PEAK_REQUIRED",
+            "full_lifetime_history_9392":"READ_ONLY_ACCOUNT_BOUND_HISTORYSELECT_ZERO_WITH_ALL_DEAL_TYPES_AND_BROKER_ACCOUNT_INCEPTION_COVERAGE_REQUIRED",
+            "older_original_ack_evidence":"PRESERVED_NATIVE_EA_RECEIPTS_REQUIRED_CANNOT_SYNTHESIZE_MISSING_ORIGINALS",
+            "collector_will_retry_after_fresh_source_evidence":True},
+        "live_account_execution_modified":False,
+        "trading_switches_modified":False,
+        "risk_caps_modified":False,
+        "broker_orders_sent":0}
+
+def degraded_report(d,missing):
+    """Make omissions explicit; no cached or stale source can certify readiness."""
+    owner=d.get("original_owner_risk",{})
+    valid_risk=owner.get("schema")=="abutron.customer_wide.native_exposure.fail_closed.v1"
+    groups=owner.get("owners",{}) if valid_risk else {}
+    rows=[]
+    if isinstance(groups,dict):
+        for _,group in sorted(groups.items()):
+            for account in group.get("connections",[]):
+                rows.append({
+                    "account_masked":account.get("account_masked"),
+                    "broker":account.get("broker"),"environment":account.get("environment"),
+                    "current_native_position_set_verified":account.get("current_open_exposure_reconciled") is True,
+                    "true_historical_daystart_equity_certified":False,
+                    "true_intraminute_equity_peak_certified":False,
+                    "full_broker_lifetime_history_certified":False,
+                    "complete_original_acks_certified":False,
+                    "unverified_sources":sorted(missing)})
+    if not rows:
+        import sqlite3
+        with sqlite3.connect("file:/var/lib/apex-signup/accounts.sqlite3?mode=ro",uri=True) as conn:
+            for account,broker,environment in conn.execute(
+                "SELECT account_reference,broker,environment FROM apex_mt5_connections ORDER BY account_reference"):
+                rows.append({
+                    "account_masked":"••••"+str(account)[-4:],
+                    "broker":broker,"environment":environment,
+                    "current_native_position_set_verified":False,
+                    "true_historical_daystart_equity_certified":False,
+                    "true_intraminute_equity_peak_certified":False,
+                    "full_broker_lifetime_history_certified":False,
+                    "complete_original_acks_certified":False,
+                    "unverified_sources":sorted(missing)})
+    eq=d.get("equity",{})
+    full=d.get("live9392_fullrange",{})
+    ack=d.get("archived_ack",{})
+    ack_verified=(ack.get("schema")=="abutron.fp0512.original_prior_session_ack_vs_native_history.ro.v1"
+        and type(ack.get("original_archived_native_ack_count")) is int
+        and ack.get("original_archived_native_ack_count")==ack.get("independently_matched_broker_entry_deals")
+        and ack.get("broker_orders_submitted")==0)
+    session_details=ack.get("session_details",[]) if ack_verified else []
+    outstanding_original_ea_files=(sum(item.get("missing_original_ea_evidence_count",0)
+        for item in session_details if isinstance(item,dict))
+        if isinstance(session_details,list) and ack_verified else None)
+    return {
+       "schema":"abutron.owner_evidence_automated_status.ro.v1",
+       "checked_at_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+       "report_status":"INCOMPLETE_EVIDENCE_SOURCES",
+       "native_account_sets":owner.get("native_position_sets_verified") if valid_risk else None,
+       "linked_accounts":owner.get("linked_accounts") if valid_risk else len(rows),
+       "unknown_connected_position_sets":owner.get("unknown_connected_position_sets") if valid_risk else None,
+       "owner_current_risk_status":owner.get("status") if valid_risk else "UNKNOWN_UNVERIFIED",
+       "historical_equity":{
+           "status":"SOURCE_MISSING_OR_NOT_CURRENT" if "equity" in missing else "SAMPLED_ONLY_NOT_HISTORICAL_PEAK",
+           "covered_native_account_sets":eq.get("native_account_sets_observed") if "equity" not in missing else None,
+           "true_historical_equity_peak_certified":False,
+           "full_daystart_equity_certified":False},
+       "lifetime_history":{
+           "status":"SOURCE_MISSING_OR_NOT_CURRENT" if "live9392_fullrange" in missing else "EPOCH_ZERO_QUERY_ONLY_NOT_INCEPTION",
+           "live_9392_full_range_historyselect_zero_proven":("live9392_fullrange" not in missing
+               and full.get("broker_query_started_at_epoch_zero") is True
+               and full.get("status")=="BROKER_NATIVE_EPOCH_ZERO_QUERY_VERIFIED"),
+           "live_9392_returned_cashflows_reconciled_to_balance":("live9392_fullrange" not in missing
+               and full.get("cashflows_reconcile_to_current_balance") is True),
+           "live_9392_all_funding_cashflows_proven":False,
+           "live_9392_independent_inception_statement_verified":False,
+           "live_9392_profile_restarts_without_manual_reattachment_proven":False,
+           "full_broker_lifetime_history_certified":False},
+       "broker_ack":{
+           "status":"PARTIAL_OR_MISSING_SOURCE",
+           "original_archived_acks":ack.get("original_archived_native_ack_count") if ack_verified else None,
+           "broker_native_entry_deals_independently_matched":ack.get("independently_matched_broker_entry_deals") if ack_verified else None,
+           "original_ea_evidence_files_still_missing":outstanding_original_ea_files,
+           "complete_lifetime_ack_certification":False},
+       "customer_wide_execution_certified":False,
+       "customer_wide_evidence_blockers":sorted(set(
+           (owner.get("blockers",[]) if isinstance(owner.get("blockers",[]),list) else [])
+           +["EVIDENCE_INPUT_NOT_CURRENT:"+k for k in missing])),
+       "per_account_evidence":rows,
+       "live_account_execution_modified":False,
+       "trading_switches_modified":False,
+       "risk_caps_modified":False,
+       "broker_orders_sent":0}
+
+def host_recovery_proof():
+    """Inspect host-generated recovery receipt, never a broker ACK/certification."""
+    p=Path("/var/lib/abutron-fp9392-profile-autorecover-ro/last-successful-recovery.json")
+    out={"status":"NO_DURABLE_REATTACHMENT_RECEIPT",
+         "current_session_restoration_verified":False,
+         "broker_lifetime_history_certified":False}
+    try:
+        receipt,_=trusted(p,7*86400)
+        if (receipt.get("schema")!="abutron.fp9392.host_native_reattachment_attestation.ro.v1"
+            or receipt.get("trading_changes") is not False or receipt.get("orders_sent")!=0
+            or receipt.get("native_broker_heartbeat_rechecked") is not True):
+            raise ValueError("UNTRUSTED_HOST_RECOVERY_RECEIPT")
+        out["last_attested_recovery_utc"]=receipt.get("checked_utc")
+        out["status"]="PREVIOUS_HOST_RECOVERY_ATTESTATION"
+        import sqlite3,re
+        cid="e905f3da0c2143b13f94efc08f46d0e3"
+        root=Path("/var/lib/private/abutron-client-mt5-"+cid)
+        h,_=trusted(root/"worker-health.json",30)
+        nonce=h.get("nonce")
+        if (h.get("status")!="CONNECTED" or h.get("heartbeat_fresh") is not True
+            or not isinstance(nonce,str) or not re.fullmatch("[a-f0-9]{32}",nonce)
+            or hashlib.sha256(nonce.encode()).hexdigest()!=receipt.get("session_nonce_sha256")):
+            return out
+        with sqlite3.connect("file:/var/lib/apex-signup/accounts.sqlite3?mode=ro",uri=True) as conn:
+            switches=conn.execute("SELECT desired_enabled,effective_enabled FROM apex_trade_controls WHERE connection_id=?",(cid,)).fetchone()
+            account=conn.execute("SELECT broker,environment,status FROM apex_mt5_connections WHERE id=?",(cid,)).fetchone()
+        if switches!=(0,0) or account!=("FP Markets","LIVE","CONNECTED"):
+            return out
+        names=["ABUTRON_FP_ACCOUNT_HISTORY_V1_"+nonce+".txt",
+               "ABUTRON_FP_ACCOUNT_ALLTIME_V105_"+nonce+".txt"]
+        for name,magic in zip(names,("ABUTRON_FP_ACCOUNT_HISTORY_V1","ABUTRON_FP_ACCOUNT_ALLTIME_V105")):
+            file=root/"terminal/MQL5/Files"/name
+            if file.is_symlink():raise ValueError("HISTORY_SYMLINK_UNTRUSTED")
+            fd=os.open(file,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            try:
+                st=os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_mode & 0o022
+                    or not 40<st.st_size<100000 or not -4<=time.time()-st.st_mtime<=100):
+                    raise ValueError("HISTORY_SOURCE_STALE_OR_UNTRUSTED")
+                blob=os.read(fd,100001)
+            finally:os.close(fd)
+            lines=blob.decode("utf-8-sig").splitlines()
+            if (len(lines)<21 or lines[0]!=magic or lines[1]!=nonce
+                or lines[2]!=h.get("proof_owner") or lines[3]!="FPMarketsSC-Live"
+                or lines[4]!="<num>" or lines[5]!="LIVE"
+                or lines[19]!="BROKER_NATIVE_NO_ORDER_FUNCTIONS"):
+                raise ValueError("ACCOUNT_BOUND_HISTORY_INVALID")
+            if magic=="ABUTRON_FP_ACCOUNT_ALLTIME_V105" and lines[17]!="0":
+                raise ValueError("HISTORY_FROM_EPOCH_ZERO_NOT_PROVEN")
+        out["current_session_restoration_verified"]=True
+        out["status"]="CURRENT_SESSION_REATTACHMENT_AND_NATIVE_OUTPUTS_VERIFIED"
+        return out
+    except (OSError,ValueError,TypeError):
+        return out
+
+def run():
+    docs={};hashes={};missing={}
+    for key,(file,ttl) in DOCS.items():
+        try:
+            docs[key],hashes[key]=trusted(file,ttl)
+        except (OSError,ValueError,TypeError,json.JSONDecodeError) as exc:
+            missing[key]="UNVERIFIED_"+type(exc).__name__
+    try:
+        result=summarize(docs) if not missing else degraded_report(docs,missing)
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        missing["summary_integrity"]="UNVERIFIED_"+type(exc).__name__
+        result=degraded_report(docs,missing)
+    result["report_status"]=result.get("report_status","ALL_INPUTS_FRESH_INDEPENDENT_CERTIFICATION_PENDING")
+    result["source_health"]={key:("FRESH_TRUSTED" if key not in missing else missing[key]) for key in DOCS}
+    result["recovery_9392"]=host_recovery_proof()
+    if "lifetime_history" in result:
+        result["lifetime_history"]["live_9392_profile_restarts_without_manual_reattachment_proven"]=(
+            result["recovery_9392"]["current_session_restoration_verified"])
+    partial=docs.get("per_account_equity",{})
+    if (partial.get("schema")=="abutron.per_account.native_sampled_equity_partial.ro.v1"
+        and partial.get("linked_accounts")==8 and partial.get("orders_sent")==0
+        and partial.get("true_exact_broker_daystart_equity_certified") is False
+        and partial.get("true_unobserved_intraminute_highwater_certified") is False
+        and isinstance(partial.get("accounts"),list) and len(partial["accounts"])==8):
+        result["per_account_equity_sampling"]={
+            "status":"FRESH_NATIVE_SAMPLES_BUT_NOT_EXACT_HISTORICAL_PEAK",
+            "sampled_this_cycle":partial.get("native_account_sets_sampled_this_cycle"),
+            "unverified_this_cycle":partial.get("native_account_sets_unverified_this_cycle"),
+            "source_checked_utc":partial.get("source_checked_at_utc"),
+            "exact_daystart_certified":False,"true_intraminute_peak_certified":False}
+        by_account={r["account_masked"]:r for r in partial["accounts"]}
+        for account in result.get("per_account_evidence",[]):
+            sample=by_account.get(account.get("account_masked"),{})
+            account["sampled_equity_source_verified_this_cycle"]=sample.get("native_equity_observed_this_cycle") is True
+            account["sampled_observations_today"]=sample.get("observations_today",0)
+            account["sampled_high_water_usd"]=sample.get("sampled_equity_high_water_usd")
+            account["sampled_source_gap"]=sample.get("broker_reconciliation_gap") is True
+    else:
+        result["per_account_equity_sampling"]={"status":"NATIVE_SOURCE_NOT_CURRENT",
+            "sampled_this_cycle":None,"exact_daystart_certified":False,
+            "true_intraminute_peak_certified":False}
+    archive=docs.get("fp_original_archive",{})
+    entries=archive.get("accounts",[])
+    if (archive.get("schema")=="abutron.native_fp_multiaccount_original_receipt_archive.ro.v1"
+        and archive.get("account_count")==4 and archive.get("orders_sent")==0
+        and archive.get("broker_ack_certified_by_archive") is False
+        and isinstance(entries,list) and len(entries)==4):
+        by_account={a["account_masked"]:a for a in entries}
+        for account in result.get("per_account_evidence",[]):
+            item=by_account.get(account.get("account_masked"))
+            if item is not None:
+                account["native_source_receipts_preserved_current_session"]=item.get("current_session_source_files",{}).get("receipts")
+                account["native_position_proof_changes_observed_since_archive"]=item.get("mutable_position_evidence_files_changed")
+                account["receipts_broker_independently_certified_by_archive"]=False
+        result["fp_demo_original_receipts"]={
+            "status":"ORIGINAL_NATIVE_FILES_IMMUTABLY_PRESERVED_NOT_BROKER_ACK_CERTIFIED",
+            "accounts":4,"session_original_receipt_files":sum(a.get("current_session_source_files",{}).get("receipts",0) for a in entries),
+            "historical_originals_recreated":False,"broker_ack_certified":False}
+    else:
+        result["fp_demo_original_receipts"]={"status":"ARCHIVE_SOURCE_NOT_CURRENT",
+            "broker_ack_certified":False}
+    # Four DEMO brokers' authenticated native receipt and stop-risk status.
+    # Each snapshot is separately freshness-checked and SHA-pinned in the
+    # input_sha256 map. Never infer an APEX fill from broker-only positions.
+    per_fp={}
+    for suffix in ("0512","1636","1622","2582"):
+        key="fp"+suffix+"_reconciliation"
+        proof=docs.get(key,{})
+        receipts=proof.get("receipt_counts",{}) if isinstance(proof,dict) else {}
+        if not isinstance(receipts,dict):receipts={}
+        identity_ok=(proof.get("schema")=="abutron.fpmarkets.execution.native_reconciliation.readonly.v1"
+            and proof.get("broker")=="FP Markets" and proof.get("environment")=="DEMO"
+            and proof.get("account_masked")=="••••"+suffix
+            and proof.get("automatic_order_execution_authorized") is False
+            and proof.get("orders_submitted")==0)
+        native_ok=(identity_ok and proof.get("status")=="RECONCILED_READONLY"
+            and proof.get("native_broker_open_risk_verified") is True
+            and proof.get("broker_history_verified") is True
+            and proof.get("bridge_proof_matches_broker") is True
+            and type(receipts.get("ACK")) is int
+            and type(proof.get("broker_verified_ack_count")) is int
+            and proof.get("broker_verified_ack_count")==receipts["ACK"]
+            and receipts.get("UNKNOWN")==0
+            and receipts.get("errors")==[])
+        per_fp[suffix]={
+            "status":"BROKER_NATIVE_ACKS_AND_STOP_RISK_RECONCILED" if native_ok
+                else "BROKER_NATIVE_RECEIPTS_OR_STOP_RISK_NOT_CURRENTLY_RECONCILED",
+            "source_fresh":key not in missing,
+            "broker_verified_ack_count":proof.get("broker_verified_ack_count") if native_ok else None,
+            "original_ack_receipts_in_current_native_session":receipts.get("ACK") if identity_ok else None,
+            "current_broker_open_positions":proof.get("broker_open_positions") if native_ok else None,
+            "current_broker_stop_risk_verified":bool(native_ok),
+            "original_ea_evidence_files_still_missing":proof.get("original_ea_evidence_files_still_missing"),
+            "broker_native_fallback_ack_matches_without_original_ea":
+                proof.get("broker_native_ack_fallback_for_missing_ea_count",0) if native_ok else 0,
+            "complete_original_ea_evidence_certified":False,
+            "full_account_lifetime_ack_coverage_certified":False}
+    result["fp_demo_native_broker_ack_audit"]={
+        "status":"CURRENT_NATIVE_ACCOUNT_BOUND_ACKS_REVIEWED_LIFETIME_NOT_CERTIFIED",
+        "four_account_native_reconciled_count":sum(
+            int(r["status"]=="BROKER_NATIVE_ACKS_AND_STOP_RISK_RECONCILED") for r in per_fp.values()),
+        "per_account":per_fp,
+        "historical_missing_original_ea_evidence_not_recreated":True,
+        "orders_submitted":0,
+        "lifetime_ack_certified":False}
+    for account in result.get("per_account_evidence",[]):
+        if account.get("broker")!="FP Markets" or account.get("environment")!="DEMO":
+            continue
+        suffix=str(account.get("account_masked",""))[-4:]
+        info=per_fp.get(suffix)
+        if info:
+            account["native_current_session_broker_verified_acks"]=info["broker_verified_ack_count"]
+            account["native_current_session_original_ack_receipts"]=info["original_ack_receipts_in_current_native_session"]
+            account["native_receipt_ledger_and_stop_risk_currently_reconciled"]=info["current_broker_stop_risk_verified"]
+            account["original_ea_evidence_files_still_missing_for_current_session"]=info["original_ea_evidence_files_still_missing"]
+            account["broker_native_ack_fallback_without_original_ea_file"]=info["broker_native_fallback_ack_matches_without_original_ea"]
+    cash=docs.get("daystart_cash",{})
+    if cash.get("schema")=="abutron.six_account.native_utc_daystart_cash.reconstruction.ro.v1":
+        result["native_daystart_cash_audit"]={
+            "status":"BROKER_CASHFLOW_RECONSTRUCTION_NOT_EXACT_EQUITY_PEAK",
+            "true_daystart_equity_certified":cash.get("native_true_daystart_equity_certified") is True,
+            "true_intraday_peak_certified":cash.get("native_true_intraday_highwater_certified") is True,
+            "complete_lifetime_history_certified":cash.get("complete_account_lifetime_history_certified") is True}
+    else:
+        result["native_daystart_cash_audit"]={"status":"SOURCE_NOT_CURRENT",
+            "true_daystart_equity_certified":False,
+            "true_intraday_peak_certified":False,
+            "complete_lifetime_history_certified":False}
+    uploaded=docs.get("owner_uploaded_statements",{})
+    valid=(uploaded.get("schema")=="abutron.owner_uploaded_statement_native_crosscheck.readonly.v1"
+        and uploaded.get("source_class")=="USER_UPLOADED_MT5_XLSX"
+        and uploaded.get("historical_equity_extrema_certified") is False
+        and uploaded.get("independent_broker_inception_certified") is False
+        and uploaded.get("original_ea_evidence_recovered") is False
+        and uploaded.get("full_owner_risk_certified") is False
+        and uploaded.get("crm_switches_modified") is False
+        and uploaded.get("orders_submitted")==0
+        and isinstance(uploaded.get("accounts"),dict)
+        and set(uploaded["accounts"])=={"••••6207","••••0512"})
+    validated={}
+    for suffix in ("6207","0512"):
+        source=uploaded.get("accounts",{}).get("••••"+suffix,{}) if valid else {}
+        exact=(
+            source.get("status") in
+            ("EXACT_REPORT_TRADE_ROWS_AND_CASHFLOW_MATCH_NATIVE",
+             "EXACT_REPORT_TRADE_ROWS_MATCH_NATIVE")
+            and source.get("source_trade_deals_matched")==(
+                706 if suffix=="6207" else 837)
+            and source.get("source_report_cash_to_native_match") is True
+        )
+        validated[suffix]={
+            "native_statement_trade_deals_and_cashflows_matched_currently":bool(exact),
+            "source_trade_deals_matched":source.get("source_trade_deals_matched") if exact else None,
+            "statement_covers_reported_window_only":True,
+            "independent_account_inception_certified":False,
+            "exact_historical_daystart_equity_certified":False,
+            "true_unobserved_intraminute_highwater_certified":False}
+    result["owner_uploaded_mt5_history"]={
+        "status":"TWO_SOURCE_REPORTS_NATIVE_MATCHED_NOT_INCEPTION_OR_PEAK_CERTIFIED"
+            if all(v["native_statement_trade_deals_and_cashflows_matched_currently"]
+                for v in validated.values())
+            else "UPLOADED_HISTORY_CROSSCHECK_SOURCE_INCOMPLETE",
+        "matched_report_accounts":sum(int(
+            v["native_statement_trade_deals_and_cashflows_matched_currently"])
+            for v in validated.values()),
+        "per_account":validated,"raw_private_reports_uploaded_to_public_github":False,
+        "lifetime_inception_certified":False,
+        "unobserved_equity_peaks_certified":False,
+        "owner_execution_authorized_from_user_upload":False}
+    for account in result.get("per_account_evidence",[]):
+        matched=validated.get(str(account.get("account_masked",""))[-4:])
+        if matched is not None:
+            account["owner_uploaded_mt5_trades_matched_native"]=(
+                matched["native_statement_trade_deals_and_cashflows_matched_currently"])
+            account["owner_uploaded_mt5_trade_deals_matched"]=matched["source_trade_deals_matched"]
+            # No elevating full lifetime, historical equity, or owner execution
+            # from a user-uploaded ledger; immutable native source remains authority.
+    v=os.statvfs(OUT.parent)
+    result["storage_pressure"]={"disk_free_gib":round(v.f_bavail*v.f_frsize/(1024**3),2),
+        "low_free_space_warning":v.f_bavail*v.f_frsize<20*1024**3,
+        "automatic_backup_deletion_performed":False}
+    result["input_sha256"]=hashes
+    if OUT.parent.is_symlink() or OUT.parent.stat().st_uid!=0:
+        raise ValueError("STATUS_DIR_UNTRUSTED")
+    fd,tmp=tempfile.mkstemp(prefix=".owner-evidence-auto-",dir=OUT.parent)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600);json.dump(result,f,indent=2,sort_keys=True,allow_nan=False)
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(tmp,OUT)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    print(json.dumps({k:v for k,v in result.items() if k!="input_sha256"},sort_keys=True))
+
+def selftest():
+    eq={"schema":"abutron.native_owner_equity_fast_observation.ro.v1",
+        "orders_submitted":0,"all_true_broker_intraminute_peaks_certified":False,"native_account_sets_observed":8}
+    live={"schema":"abutron.fp9392.live_native_window_observer.ro.v1",
+          "orders_submitted":0,"broker_full_lifetime_history_certified":False,"status":"BROKER_NATIVE_90DAY_WINDOW_VERIFIED"}
+    full={"schema":"abutron.fp9392.live_native_epoch_zero_observer.ro.v1",
+          "orders_submitted":0,"broker_full_lifetime_history_certified":False,
+          "account_inception_independently_certified":False,
+          "broker_query_started_at_epoch_zero":True,"cashflows_reconcile_to_current_balance":True,
+          "status":"BROKER_NATIVE_EPOCH_ZERO_QUERY_VERIFIED","broker_returned_fullrange_deals":0}
+    ack={"schema":"abutron.fp0512.original_prior_session_ack_vs_native_history.ro.v1",
+         "orders_submitted":0,"grants_new_trading_or_crm_authority":False,
+         "original_archived_native_ack_count":215,"independently_matched_broker_entry_deals":215,"broker_orders_submitted":0}
+    owner={"schema":"abutron.customer_wide.native_exposure.fail_closed.v1",
+           "status":"BLOCKED_INCOMPLETE_EXPOSURE","blockers":["ACCOUNT_EQUITY_DAYSTART_PEAK_UNVERIFIED"],
+           "customer_wide_risk_certified":False}
+    row={"equity":eq,"live9392":live,"live9392_fullrange":full,"archived_ack":ack,
+         "original_owner_risk":owner,"original_alltime":{},"original_ack":{}}
+    x=summarize(row)
+    assert x["customer_wide_execution_certified"] is False
+    assert x["broker_ack"]["original_archived_acks"]==215
+    assert x["historical_equity"]["true_historical_equity_peak_certified"] is False
+    assert x["lifetime_history"]["live_9392_full_range_historyselect_zero_proven"] is True
+    assert x["lifetime_history"]["full_broker_lifetime_history_certified"] is False
+    assert x["broker_ack"]["original_ea_evidence_files_still_missing"]==0
+    for key,new in [("equity",dict(eq,all_true_broker_intraminute_peaks_certified=True)),
+                    ("archived_ack",dict(ack,independently_matched_broker_entry_deals=214))]:
+        bad=dict(row);bad[key]=new
+        try:summarize(bad);raise AssertionError("BAD_EVIDENCE_PASSED")
+        except ValueError:pass
+    print("OWNER_AUTOMATION_STATUS_SELFTEST_5_PASS")
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE: --selftest or no args")
+    else:run()

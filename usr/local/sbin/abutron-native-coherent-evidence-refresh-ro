@@ -1,0 +1,279 @@
+#!/usr/bin/python3
+"""ABUTRON: dependency-ordered native evidence refresh; no order/CRM writes.
+
+Only invokes ten pinned *read-only* production systemd services; records
+the broker evidence's real verdict, including any failures or mismatches.
+It NEVER sends a trade, changes CRM flags, or mints acknowledgments.
+"""
+from __future__ import annotations
+import datetime as dt
+import json
+import os
+import pwd
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+SYSTEMCTL="/usr/bin/systemctl"
+EVIDENCE=Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+FP_RECON=Path("/var/lib/abutron-fp-execution/reconciliation/latest.json")
+FP_HISTORY=Path("/var/lib/apex-signup/fp-native-history/35b81a287b6a030f2f46ff426b135e6c.json")
+FP1636_HISTORY=Path("/var/lib/apex/operator-live/fp-native-history-account-80cf848587fcec6311dd93560c1c46c6.json")
+FP1636_RECON=Path("/var/lib/abutron-fp-execution/1636/reconciliation/latest.json")
+CRM="/var/lib/apex-signup/accounts.sqlite3"
+CID_6207="d6fc2524ec373b8d1bc278a8be3ec635"
+REPORT=EVIDENCE/"native-coherent-refresh-status.json"
+
+# Fixed root-owned units; no activation-ACK mutator, native OrderSend
+# dispatcher, live trader, credential manager, or terminal restart.
+READONLY_UNITS=(
+    "fp-native-history-readonly.service",
+    "fp-native-reconcile-readonly.service",
+    "abutron-fp-second-native-history.service",
+    "fp-native-reconcile-readonly-1636.service",
+    "abutron-deriv-three-native-reconcile-ro.service",
+    "abutron-deriv-three-native-fullrange-ro.service",
+    "abutron-deriv6207-native-alltime-verify-ro.service",
+    "abutron-six-broker-native-history-reconcile.service",
+    "abutron-six-daystart-broker-cash-ro.service",
+    "abutron-two-broker-native-ack-monitor-ro.service",
+    "abutron-customer-wide-risk-readonly.service",
+    "abutron-six-account-native-equity-observer.service",
+    "abutron-v4-broker-crm-supervisor-6207.service",
+)
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+def fresh_json(path, age_seconds):
+    st=path.stat()
+    require(not path.is_symlink() and path.is_file(),
+            "SOURCE_MISSING_OR_SYMLINK_"+path.name)
+    # The already-authenticated CRM-owned FP publisher is written by
+    # apexsignup (0640); all root-owned reconciliation reports remain root.
+    allowed_uid=(pwd.getpwnam("apexsignup").pw_uid
+                 if path==FP_HISTORY else 0)
+    require(st.st_uid==allowed_uid and st.st_mode & 0o022==0,
+            "SOURCE_OWNER_OR_PERMISSIONS_"+path.name)
+    require(-3<=time.time()-st.st_mtime<=age_seconds,
+            "SOURCE_STALE_"+path.name)
+    # All these reports are small enough for bounded independent reads.
+    require(st.st_size<=3_000_000,"SOURCE_SIZE_LIMIT_"+path.name)
+    with path.open("rb") as f:
+        blob=f.read(3_000_001)
+    require(len(blob)==st.st_size,"SOURCE_INCOMPLETE_"+path.name)
+    return json.loads(blob)
+
+def state_from_sources():
+    history=fresh_json(FP_HISTORY,75)
+    recon=fresh_json(FP_RECON,60)
+    fp1636_history=fresh_json(FP1636_HISTORY,75)
+    fp1636_recon=fresh_json(FP1636_RECON,60)
+    risk=fresh_json(EVIDENCE/"customer-wide-risk-evidence.json",45)
+    sup=fresh_json(EVIDENCE/"evidence.json",45)
+    ack=fresh_json(EVIDENCE/"two-broker-native-order-ack-audit.json",90)
+    with sqlite3.connect("file:"+CRM+"?mode=ro",uri=True,timeout=7) as db:
+        db.execute("PRAGMA query_only=ON")
+        row=db.execute("""
+            SELECT t.desired_enabled,t.effective_enabled,f.revision,
+                   f.ack_revision,f.ack_expires_utc
+            FROM apex_trade_controls t
+            JOIN abutron_v4_6207_activation_revision f
+              ON f.connection_id=t.connection_id
+            WHERE t.connection_id=?""",(CID_6207,)).fetchone()
+        live=db.execute("""
+            SELECT substr(x.account_reference,-4),t.desired_enabled,
+                   t.effective_enabled FROM apex_mt5_connections x
+            JOIN apex_trade_controls t ON x.id=t.connection_id
+            WHERE x.environment='LIVE' ORDER BY x.account_reference""").fetchall()
+        roster=db.execute("""
+            SELECT substr(account_reference,-4) FROM apex_mt5_connections
+            ORDER BY account_reference""").fetchall()
+    require(row is not None,"CRM6207_CONNECTION_MISSING")
+    require(len(roster)==8 and all(x[0]!="6364" for x in roster),
+            "ACCOUNT_ROSTER_CHANGED_OR_RETIRED_ACCOUNT_REINTRODUCED")
+    require(all(x[2]==0 for x in live),"LIVE_EFFECTIVE_TRADING_NOT_OFF")
+    fp_native_complete=(history.get("trade_deals_count")==
+        len(history.get("trade_deals") or []) and
+        history.get("history_verified_from_mt5") is True)
+    fp_history_matched=(recon.get("status")=="RECONCILED_READONLY" and
+        recon.get("broker_verified_ack_count")==
+        (recon.get("receipt_counts") or {}).get("ACK") and
+        recon.get("history_sha256")==history.get("native_file_sha256") and
+        recon.get("broker_open_positions")==history.get("open_positions_count") and
+        recon.get("verified_open_positions")==history.get("open_positions_count") and
+        recon.get("native_broker_open_risk_verified") is True and
+        not recon.get("blockers"))
+    fp1636_native_complete=(
+        fp1636_history.get("trade_deals_count")==
+        len(fp1636_history.get("trade_deals") or []) and
+        fp1636_history.get("history_verified_from_mt5") is True and
+        fp1636_history.get("account_masked")=="••••1636")
+    fp1636_history_matched=(
+        fp1636_recon.get("status")=="RECONCILED_READONLY" and
+        fp1636_recon.get("account_masked")=="••••1636" and
+        fp1636_recon.get("broker")=="FP Markets" and
+        fp1636_recon.get("environment")=="DEMO" and
+        fp1636_recon.get("broker_verified_ack_count")==
+            (fp1636_recon.get("receipt_counts") or {}).get("ACK") and
+        fp1636_recon.get("history_sha256")==fp1636_history.get("native_file_sha256") and
+        fp1636_recon.get("broker_open_positions")==fp1636_history.get("open_positions_count") and
+        fp1636_recon.get("broker_pending_orders")==fp1636_history.get("pending_orders_count") and
+        fp1636_recon.get("verified_open_positions")==fp1636_history.get("open_positions_count") and
+        fp1636_recon.get("native_broker_open_risk_verified") is True and
+        fp1636_recon.get("bridge_proof_matches_broker") is True and
+        not fp1636_recon.get("blockers"))
+    exposure=(risk.get("native_position_sets_verified")==8 and
+        risk.get("linked_accounts")==8 and
+        risk.get("unknown_connected_position_sets")==0 and
+        risk.get("native_current_open_exposure_reconciled") is True)
+    supervisor=(len(sup.get("checks") or {})==23 and
+        all(x is True for x in sup["checks"].values()) and
+        sup.get("state")=="READY_WAITING_PER_ORDER_NATIVE_CHECK")
+    ack_existing=(ack.get("all_existing_broker_native_order_receipts_reconciled")
+        is True and ack.get("any_new_broker_order_unexpected_with_crm_off") is False)
+    crm_active=(row[0:2]==(1,1) and
+        row[2]==row[3] and type(row[4])==int and row[4]>time.time()+4)
+    checks={"fp_complete_broker_history":fp_native_complete,
+            "fp1636_complete_broker_history":fp1636_native_complete,
+            "fp1636_native_bridge_receipts_positions_and_usd_stop_risk":fp1636_history_matched,
+            "fp_native_receipts_positions_and_usd_stop_risk":fp_history_matched,
+            "all_current_position_sets_reconciled":exposure,
+            "prior_broker_acks_reconciled":ack_existing,
+            "6207_supervisor_23_of_23":supervisor,
+            "6207_native_crm_revision_ack_fresh":crm_active,
+            "live_accounts_effective_off":True,
+            "retired_6364_not_reintroduced":True}
+    return {
+        "state":("READONLY_EVIDENCE_COHERENT"
+                 if all(checks.values()) else "BROKER_EVIDENCE_NOT_COHERENT"),
+        "checks":checks,
+        "fp_native_deals":history.get("trade_deals_count"),
+        "fp1636_native_deals":fp1636_history.get("trade_deals_count"),
+        "fp1636_native_positions":fp1636_history.get("open_positions_count"),
+        "fp1636_reconciliation_state":fp1636_recon.get("status"),
+        "fp1636_verified_open_stop_risk_usd":fp1636_recon.get("verified_open_gross_stop_risk_usd"),
+        "fp_native_broker_acks_verified":recon.get("broker_verified_ack_count"),
+        "fp_native_acks_labeled":(recon.get("receipt_counts") or {}).get("ACK"),
+        "fp_native_positions":history.get("open_positions_count"),
+        "fp_reconciliation_state":recon.get("status"),
+        "verified_position_sets":risk.get("native_position_sets_verified"),
+        "total_active_account_sets":risk.get("linked_accounts"),
+        "6207_supervisor_checks_passed":sum(v is True for v in sup.get("checks",{}).values()),
+        "6207_supervisor_state":sup.get("state"),
+        "6207_crm_desired_effective":[row[0],row[1]],
+        "6207_crm_revision":row[2],
+        "6207_crm_ack_revision":row[3],
+        "live_account_suffixes_effective_off":[x[0] for x in live],
+        "customer_wide_lifetime_equity_risk_certified":False,
+        "orders_submitted_by_refresh":0,
+        "crm_switches_modified_by_refresh":False,
+        "broker_receipts_synthesized":False,
+    }
+
+def start_readonly_unit(unit):
+    require(unit in READONLY_UNITS, "SERVICE_NOT_ALLOWLISTED")
+    # These services ALSO have native timers. A successful completion within
+    # the preceding 9 seconds is already a current native read-only refresh.
+    # Reuse it rather than hitting systemd's existing start-rate limits.
+    latest=subprocess.run([SYSTEMCTL,"show",unit,
+            "--property=Result", "--property=ExecMainStatus",
+            "--property=ExecMainExitTimestampMonotonic", "--no-pager"],
+            text=True,capture_output=True,timeout=5,check=False)
+    if latest.returncode==0:
+        props=dict(line.split("=",1) for line in latest.stdout.splitlines()
+                   if "=" in line)
+        try:
+            since_s=time.monotonic()-int(props.get(
+                "ExecMainExitTimestampMonotonic","0"))/1_000_000
+            if (props.get("Result")=="success" and
+                props.get("ExecMainStatus")=="0" and
+                0<=since_s<9):
+                return "RECENT_SUCCESS_REUSED"
+        except (ValueError,TypeError):
+            pass
+    result=subprocess.run(
+        [SYSTEMCTL,"start",unit],text=True,capture_output=True,
+        timeout=24,check=False)
+    if result.returncode!=0:
+        raise RuntimeError("READONLY_PRODUCER_FAILED:"+unit+
+                           ":exit="+str(result.returncode))
+    return "RESTARTED_READONLY"
+
+def write_report(report):
+    require(REPORT.parent.is_dir() and REPORT.parent.stat().st_uid==0,
+            "OUTPUT_PARENT_NOT_TRUSTED")
+    fd,tmp=tempfile.mkstemp(prefix=".native-coherent-refresh-",dir=str(REPORT.parent))
+    try:
+        os.fchmod(fd,0o600)
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            f.write(json.dumps(report,sort_keys=True,separators=(",",":"))+"\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp,REPORT)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+def main():
+    if len(sys.argv)>1:
+        require(sys.argv==[sys.argv[0],"--selftest"],"UNEXPECTED_ARGUMENTS")
+        forbidden=("abutron-apex-native-orders.service",
+                   "abutron-6207-native-activation-ack.service",
+                   "abutron-client-mt5-manager.service")
+        require(len(READONLY_UNITS)==len(set(READONLY_UNITS))==13,
+                "INVALID_ALLOWLIST")
+        require(not set(forbidden)&set(READONLY_UNITS),
+                "TRADING_UNIT_FORBIDDEN")
+        require(all(x.endswith(".service") for x in READONLY_UNITS),
+                "NON_SERVICE_UNIT_FORBIDDEN")
+        print("ALLOWLIST_SELFTEST_PASS",len(READONLY_UNITS))
+        return 0
+    start=time.monotonic()
+    complete=[]
+    reused=[]
+    failures=[]
+    for unit in READONLY_UNITS:
+        try:
+            outcome=start_readonly_unit(unit)
+            complete.append(unit)
+            if outcome=="RECENT_SUCCESS_REUSED":
+                reused.append(unit)
+        except Exception as e:
+            # Continue to refresh downstream read-only evidence; preserve
+            # the producer failure as a hard negative for this cycle.
+            failures.append({"unit":unit,
+                             "error":type(e).__name__+":"+str(e)[:170]})
+    try:
+        evidence=state_from_sources()
+        code=0
+    except Exception as e:
+        evidence={"state":"READONLY_SOURCE_OR_SERVICE_FAILURE",
+                  "error":type(e).__name__+":"+str(e)[:170]}
+        code=1
+    if failures:
+        evidence["state"]="READONLY_SOURCE_OR_SERVICE_FAILURE"
+        evidence["failed_readonly_producers"]=failures
+        code=1
+    evidence.update({
+        "checked_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+        "read_only_services_completed":len(complete),
+        "recent_successful_services_reused":len(reused),
+        "read_only_services_expected":len(READONLY_UNITS),
+        "elapsed_ms":round((time.monotonic()-start)*1000),
+        "orders_submitted_by_refresh":0,
+        "crm_switches_modified_by_refresh":False,
+    })
+    try:
+        write_report(evidence)
+    except Exception as e:
+        print("REPORT_WRITE_FAILURE",type(e).__name__,str(e)[:140])
+        return 1
+    print(json.dumps(evidence,sort_keys=True,separators=(",",":")))
+    return code
+
+if __name__=="__main__":
+    sys.exit(main())

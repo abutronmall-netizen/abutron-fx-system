@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""Account-scoped observed equity collector, partial broker sets are retained without certification.
+Never estimates missing days, unobserved peaks, balance or equity from prices.
+"""
+import datetime as dt, hashlib, json, math, os, re, sqlite3, stat, tempfile, time
+from pathlib import Path
+ROOT=Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+SOURCE=ROOT/"customer-wide-risk-evidence.json"
+DB=ROOT/"per-account-observed-native-equity.sqlite3"
+OUT=ROOT/"per-account-observed-native-equity.json"
+HEX12=re.compile(r"^[a-f0-9]{12}$")
+def capture(blob,now=None):
+    doc=json.loads(blob);now=time.time() if now is None else now
+    if (doc.get("schema")!="abutron.customer_wide.native_exposure.fail_closed.v1"
+        or doc.get("linked_accounts")!=8
+        or doc.get("customer_wide_risk_certified") is not False
+        or doc.get("risk_caps_policy",{}).get("max_drawdown_pct")!=20.0):
+        raise ValueError("WRONG_RISK_SOURCE_OR_POLICY")
+    checked=dt.datetime.fromisoformat(doc["checked_utc"])
+    if checked.tzinfo is None or not -4<=now-checked.timestamp()<=60:
+        raise ValueError("NATIVE_SOURCE_NOT_FRESH")
+    owners=doc.get("owners")
+    if not isinstance(owners,dict) or len(owners)!=4:raise ValueError("OWNER_SET_INVALID")
+    rows=[];inventory=[];seen=set()
+    digest=hashlib.sha256(blob).hexdigest()
+    for owner,group in sorted(owners.items()):
+        if not HEX12.fullmatch(owner):raise ValueError("OWNER_HASH_INVALID")
+        for a in group.get("connections",[]):
+            suffix=str(a.get("account_masked",""))[-4:]
+            if (a.get("account_masked")!="••••"+suffix or not re.fullmatch(r"[0-9]{4}",suffix)
+                or a.get("broker") not in ("Deriv","FP Markets")
+                or a.get("environment") not in ("DEMO","LIVE")):
+                raise ValueError("ACCOUNT_IDENTITY_INVALID")
+            if suffix in seen:raise ValueError("DUPLICATE_ACCOUNT_SUFFIX")
+            seen.add(suffix)
+            valid=(a.get("connection_status")=="CONNECTED"
+               and a.get("current_open_exposure_reconciled") is True
+               and a.get("native_snapshot_error") is None
+               and (a.get("environment")!="LIVE" or a.get("effective_on") is False))
+            equity=balance=None
+            if valid:
+                snap=a.get("snapshot",{})
+                equity=snap.get("equity_usd");balance=snap.get("balance_usd")
+                valid=(type(equity) in (float,int) and type(balance) in (float,int)
+                    and math.isfinite(equity) and math.isfinite(balance)
+                    and equity>=0 and balance>=0
+                    and (a["environment"]!="DEMO" or equity>0 and balance>0))
+            inventory.append({"account_masked":"••••"+suffix,
+                "broker":a["broker"],"environment":a["environment"],
+                "owner_hash":owner,"native_equity_observed_this_cycle":bool(valid),
+                "true_broker_daystart_equity_certified":False,
+                "true_unobserved_intraminute_peak_certified":False,
+                "broker_reconciliation_gap":not valid})
+            if valid:rows.append((int(checked.timestamp()),owner,suffix,a["environment"],
+                                 float(equity),float(balance),digest))
+    if len(inventory)!=8:raise ValueError("INCOMPLETE_LINKED_ACCOUNT_INVENTORY")
+    return rows,inventory,checked.isoformat(),digest
+def store(rows):
+    with sqlite3.connect(str(DB),timeout=10,isolation_level=None) as con:
+        con.execute("PRAGMA busy_timeout=10000")
+        con.execute("PRAGMA synchronous=FULL")
+        con.execute("""CREATE TABLE IF NOT EXISTS observed_native_equity(
+            source_utc INTEGER NOT NULL,owner_hash TEXT NOT NULL,account_suffix TEXT NOT NULL,
+            environment TEXT NOT NULL,equity_usd REAL NOT NULL,balance_usd REAL NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            PRIMARY KEY(source_utc,owner_hash,account_suffix))""")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            new=0
+            for r in rows:
+                previous=con.execute("""SELECT environment,equity_usd,balance_usd,source_sha256
+                    FROM observed_native_equity WHERE source_utc=? AND owner_hash=? AND account_suffix=?""",r[:3]).fetchone()
+                if previous is not None:
+                    if previous!=tuple(r[3:]):
+                        raise ValueError("SAME_TIMESTAMP_IMMUTABLE_EQUITY_CONFLICT")
+                    continue
+                con.execute("INSERT INTO observed_native_equity VALUES(?,?,?,?,?,?,?)",r)
+                new+=1
+            con.execute("COMMIT")
+        except:
+            con.execute("ROLLBACK");raise
+    return new
+def summarize(inventory,stamp):
+    date=dt.datetime.fromisoformat(stamp).date()
+    midnight=int(dt.datetime.combine(date,dt.time(),dt.timezone.utc).timestamp())
+    with sqlite3.connect("file:"+str(DB)+"?mode=ro",uri=True,timeout=8) as con:
+        for account in inventory:
+            suffix=account["account_masked"][-4:]
+            rows=con.execute("""SELECT source_utc,equity_usd FROM observed_native_equity
+                WHERE account_suffix=? AND owner_hash=? AND source_utc>=? AND source_utc<?
+                ORDER BY source_utc""",(suffix,account["owner_hash"],midnight,midnight+86400)).fetchall()
+            if not rows:account["observations_today"]=0;continue
+            gaps=[b[0]-a[0] for a,b in zip(rows,rows[1:])]
+            account.update(observations_today=len(rows),
+                earliest_observation_utc=dt.datetime.fromtimestamp(rows[0][0],dt.timezone.utc).isoformat(),
+                latest_observation_utc=dt.datetime.fromtimestamp(rows[-1][0],dt.timezone.utc).isoformat(),
+                latest_sampled_equity_usd=rows[-1][1],
+                sampled_equity_high_water_usd=max(x[1] for x in rows),
+                longest_observation_gap_sec=max(gaps,default=0))
+    return inventory
+def run():
+    if ROOT.is_symlink() or ROOT.stat().st_uid!=0:raise ValueError("SOURCE_ROOT_UNTRUSTED")
+    fd=os.open(SOURCE,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1
+            or st.st_mode&0o022 or not 100<st.st_size<<num>
+            or not -4<=time.time()-st.st_mtime<=50):
+            raise ValueError("BROKER_RISK_SOURCE_STALE")
+        blob=os.read(fd,<num>)
+    finally:os.close(fd)
+    rows,inventory,stamp,digest=capture(blob)
+    if os.statvfs(ROOT).f_bavail*os.statvfs(ROOT).f_frsize < 5*1024**3:
+        raise ValueError("LOW_DISK_SPACE_NO_EQUITY_DB_WRITES")
+    new=store(rows)
+    inventory=summarize(inventory,stamp)
+    report={"schema":"abutron.per_account.native_sampled_equity_partial.ro.v1",
+        "checked_at_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+        "source_checked_at_utc":stamp,"source_sha256":digest,
+        "linked_accounts":8,"native_account_sets_sampled_this_cycle":len(rows),
+        "native_account_sets_unverified_this_cycle":8-len(rows),
+        "accounts":inventory,"rows_added":new,"orders_sent":0,
+        "trading_modified":False,"risk_policy_modified":False,
+        "true_exact_broker_daystart_equity_certified":False,
+        "true_unobserved_intraminute_highwater_certified":False}
+    fd,tmp=tempfile.mkstemp(prefix=".account-equity-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600);json.dump(report,f,sort_keys=True,allow_nan=False)
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(tmp,OUT)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    print(json.dumps({"status":"NATIVE_ACCOUNT_EQUITY_SAMPLES_RECORDED",
+        "verified_accounts":len(rows),"unverified_accounts":8-len(rows),"new_rows":new}))
+def selftest():
+    import tempfile
+    now=dt.datetime.now(dt.timezone.utc).isoformat()
+    owners={}
+    for i,owner in enumerate(["111111111111","222222222222","333333333333","444444444444"]):
+        n=2
+        owners[owner]={"connections":[]}
+        for j in range(n):
+            suffix=f"{1000+i*2+j:04d}"
+            owners[owner]["connections"].append({
+                "account_masked":"••••"+suffix,"broker":"FP Markets","environment":"DEMO",
+                "connection_status":"CONNECTED","current_open_exposure_reconciled":True,
+                "native_snapshot_error":None,"snapshot":{"equity_usd":10000.0,"balance_usd":10000.0}})
+    doc={"schema":"abutron.customer_wide.native_exposure.fail_closed.v1",
+        "linked_accounts":8,"customer_wide_risk_certified":False,
+        "risk_caps_policy":{"max_drawdown_pct":20.0},"checked_utc":now,"owners":owners}
+    rows,inv,_,_=capture(json.dumps(doc).encode())
+    assert len(rows)==8 and len(inv)==8
+    doc["owners"]["111111111111"]["connections"][0]["current_open_exposure_reconciled"]=False
+    rows,inv,_,_=capture(json.dumps(doc).encode())
+    assert len(rows)==7 and sum(x["broker_reconciliation_gap"] for x in inv)==1
+    assert all(x["true_broker_daystart_equity_certified"] is False for x in inv)
+    print("PER_ACCOUNT_EQUITY_PARTIAL_SELFTEST_4_PASS")
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE")
+    else:run()

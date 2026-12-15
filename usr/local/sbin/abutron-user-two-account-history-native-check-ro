@@ -1,0 +1,259 @@
+#!/usr/bin/python3
+"""Read-only periodic crosscheck: owner-uploaded MT5 XLSX canonical trade digests
+against independently authenticated current native broker histories.
+No orders, no synthetic history, no new activation or lifetime certification.
+"""
+from __future__ import annotations
+import hashlib, json, os, re, runpy, sqlite3, tempfile, time
+from decimal import Decimal
+from datetime import datetime,timezone
+from pathlib import Path
+
+ROOT=Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+MANIFEST=ROOT/"owner-provided-history-manifest.json"
+OUT=ROOT/"owner-provided-history-crosscheck.json"
+FP=Path("/var/lib/apex/operator-live/fp-native-history.json")
+DERIV_SCRIPT=Path("/usr/local/sbin/abutron-deriv6207-native-alltime-verify-ro")
+TRADE_HASH=re.compile(r"^[0-9a-f]{64}$")
+CIDS={"6207":"d6fc2524ec373b8d1bc278a8be3ec635",
+      "0512":"35b81a287b6a030f2f46ff426b135e6c"}
+
+def numeric(x):
+    d=Decimal(str(x))
+    if not d.is_finite():raise ValueError("NONFINITE_NATIVE_NUMERIC_VALUE")
+    return str(d.normalize()) if d else "0"
+
+def canonical(ticket,order,side,entry,volume,price,commission,fee,swap,profit):
+    return "|".join(map(str,(ticket,order,str(side).lower(),str(entry).lower(),
+        numeric(volume),numeric(price),numeric(commission),numeric(fee),
+        numeric(swap),numeric(profit))))
+
+def source_json(path,limit=<num>,ttl=None):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=os.fstat(fd)
+        if st.st_size<5 or st.st_size>limit or st.st_mode&0o022 or st.st_nlink!=1:
+            raise ValueError("SOURCE_FILE_UNTRUSTED")
+        if ttl is not None and not -5<=time.time()-st.st_mtime<=ttl:
+            raise ValueError("SOURCE_FILE_STALE")
+        raw=os.read(fd,limit+1)
+        return json.loads(raw)
+    finally:os.close(fd)
+
+def validate_manifest(m):
+    if (m.get("schema")!="abutron.user_supplied_mt5_history_native_crosscheck.manifest.v1"
+        or m.get("source_class")!="USER_UPLOADED_MT5_XLSX"
+        or m.get("historical_equity_extrema_certified") is not False
+        or m.get("independent_broker_inception_certified") is not False
+        or m.get("original_ea_evidence_recovered") is not False
+        or m.get("trading_authorization_modified") is not False):
+        raise ValueError("MANIFEST_CERTIFICATION_NOT_ALLOWED")
+    rows=m.get("accounts")
+    if not isinstance(rows,list) or len(rows)!=2:
+        raise ValueError("UNEXPECTED_OWNER_REPORT_COUNT")
+    by={r.get("account_masked","").replace("••••",""):r for r in rows}
+    if set(by)!={"6207","0512"}:raise ValueError("UNEXPECTED_OWNER_REPORT_ACCOUNT")
+    for suffix,r in by.items():
+        if (r.get("account_masked")!="••••"+suffix
+            or r.get("broker")!=("Deriv" if suffix=="6207" else "FP Markets")
+            or r.get("environment")!="DEMO"
+            or not TRADE_HASH.fullmatch(str(r.get("source_xlsx_sha256","")))
+            or not TRADE_HASH.fullmatch(str(r.get("source_native_canonical_digest","")))
+            or type(r.get("source_trade_deals")) is not int
+            or not 1<=r["source_trade_deals"]<=100000
+            or type(r.get("source_funding_deals")) is not int
+            or not 0<r["source_funding_deals"]<=100):
+            raise ValueError("REPORT_MANIFEST_FIELDS_UNTRUSTED")
+        for stamp in ("source_first_deal","source_last_trade_deal"):
+            datetime.strptime(r[stamp],"%Y.%m.%d %H:%M:%S")
+        for k in ("source_funding_total_usd","source_trade_net_usd","source_balance_usd"):
+            numeric(r[k])
+    return by
+
+def crm_identity(suffix):
+    with sqlite3.connect("file:/var/lib/apex-signup/accounts.sqlite3?mode=ro",
+                         uri=True,timeout=6) as db:
+        rows=db.execute("SELECT broker,environment,status FROM apex_mt5_connections WHERE id=?",
+                        (CIDS[suffix],)).fetchall()
+    if len(rows)!=1 or rows[0]!=(("Deriv" if suffix=="6207" else "FP Markets"),"DEMO","CONNECTED"):
+        raise ValueError("CRM_DEMO_SOURCE_IDENTITY_UNVERIFIED")
+
+def normalized_digest(records):
+    return hashlib.sha256("\n".join(sorted(records)).encode()).hexdigest()
+
+def match_6207(src):
+    crm_identity("6207")
+    m=runpy.run_path(str(DERIV_SCRIPT),run_name="source_reader_without_main")
+    root=m["ROOT"]
+    h=source_json(root/"worker-health.json",ttl=30)
+    if (h.get("status")!="CONNECTED" or h.get("account_suffix")!="6207"
+        or h.get("native_history_source_authenticated") is not True
+        or h.get("execution_authority") is not False):
+        raise ValueError("DERIV_NATIVE_BROKER_SOURCE_UNVERIFIED")
+    nonce=h.get("nonce")
+    if type(nonce)!=str or not re.fullmatch("[a-f0-9]{32}",nonce):
+        raise ValueError("DERIV_SOURCE_NONCE_INVALID")
+    p=root/"terminal/MQL5/Files"/("ABUTRON_NATIVE_ALLTIME_V1_"+nonce+".tsv")
+    allrows=m["parse"](m["secure"](p,ttl=170),nonce,"<num>",True)
+    cutoff=int(datetime.strptime(src["source_last_trade_deal"],"%Y.%m.%d %H:%M:%S")
+        .replace(tzinfo=timezone.utc).timestamp())
+    rows=[x for x in allrows if int(x["time_utc"])<=cutoff]
+    if not rows or int(rows[0]["time_utc"])!=int(datetime.strptime(
+            src["source_first_deal"],"%Y.%m.%d %H:%M:%S"
+        ).replace(tzinfo=timezone.utc).timestamp()):
+        raise ValueError("DERIV_NATIVE_EARLIEST_SOURCE_NOT_RECONCILED")
+    trade=[];funding=Decimal(0);trade_net=Decimal(0);funding_count=0
+    for v in rows:
+        typ=int(v["type"])
+        parts=sum((Decimal(str(v[x])) for x in ("profit","commission","fee","swap")),Decimal(0))
+        if typ in (0,1):
+            entry={"0":"in","1":"out","3":"out"}.get(v["entry"])
+            if entry is None:raise ValueError("DERIV_NATIVE_ENTRY_UNKNOWN")
+            trade_net+=parts
+            trade.append(canonical(v["ticket"],v["order_id"],"buy" if typ==0 else "sell",
+                                   entry,v["volume"],v["price"],v["commission"],v["fee"],
+                                   v["swap"],v["profit"]))
+        else:
+            funding+=parts
+            funding_count+=1
+    if (len(trade)!=src["source_trade_deals"] or
+        normalized_digest(trade)!=src["source_native_canonical_digest"] or
+        funding_count!=src["source_funding_deals"]
+        or abs(funding-Decimal(str(src["source_funding_total_usd"])))>Decimal(".005")
+        or abs(trade_net-Decimal(str(src["source_trade_net_usd"])))>Decimal(".005")
+        or abs(funding+trade_net-Decimal(str(src["source_balance_usd"])))>Decimal(".005")):
+        raise ValueError("DERIV_UPLOADED_REPORT_DIFFERS_FROM_NATIVE_HISTORY")
+    return {"status":"EXACT_REPORT_TRADE_ROWS_AND_CASHFLOW_MATCH_NATIVE",
+            "source_trade_deals_matched":len(trade),
+            "source_funding_rows_count_matched":True,
+            "source_report_cash_to_native_match":True,
+            "source_statement_trade_digest_sha256":src["source_native_canonical_digest"],
+            "newer_broker_deals_outside_uploaded_report":len(allrows)-len(rows)}
+
+def match_0512(src):
+    crm_identity("0512")
+    f=source_json(FP,ttl=120)
+    if (f.get("schema")!="abutron.fpmarkets.native.account_history.readonly.v1"
+        or f.get("broker")!="FP Markets" or f.get("environment")!="DEMO"
+        or f.get("account_masked")!="••••0512"
+        or f.get("available") is not True
+        or f.get("history_verified_from_mt5") is not True
+        or f.get("history_complete_within_selected_window") is not True
+        or f.get("history_window_days")!=90
+        or f.get("orders_submitted_by_exporter")!=0
+        or f.get("broker_clock_offset_seconds")!=7200):
+        raise ValueError("FP_NATIVE_BROKER_SOURCE_UNVERIFIED")
+    items=f.get("trade_deals")
+    if not isinstance(items,list):
+        raise ValueError("FP_NATIVE_TRADE_DEALS_UNAVAILABLE")
+    source_from=int(f["history_from_broker_time"])
+    source_first=int(datetime.strptime(src["source_first_deal"],"%Y.%m.%d %H:%M:%S")
+        .replace(tzinfo=timezone.utc).timestamp())
+    cutoff=int(datetime.strptime(src["source_last_trade_deal"],"%Y.%m.%d %H:%M:%S")
+        .replace(tzinfo=timezone.utc).timestamp())
+    # broker_time is the native broker-clock epoch (UTC field is offset-normalized).
+    if source_from>source_first:
+        raise ValueError("FP_NATIVE_SELECTED_WINDOW_NO_LONGER_CONTAINS_FIRST_DEPOSIT")
+    trade=[];money=Decimal(0)
+    older=[];newer=[]
+    for v in items:
+        ts=int(v["broker_time"])
+        if ts>cutoff:
+            newer.append(v);continue
+        older.append(v)
+        trade.append(canonical(v["ticket"],v["order_id"],v["side"],v["entry"],
+                               v["volume"],v["price"],v["commission_usd"],
+                               v["fee_usd"],v["swap_usd"],v["profit_usd"]))
+        money+=sum((Decimal(str(v[x])) for x in
+                    ("profit_usd","commission_usd","fee_usd","swap_usd")),Decimal(0))
+    if (len(trade)!=src["source_trade_deals"] or
+        normalized_digest(trade)!=src["source_native_canonical_digest"] or
+        abs(money-Decimal(str(src["source_trade_net_usd"])))>Decimal(".005")):
+        raise ValueError("FP_UPLOADED_REPORT_TRADE_ROWS_DIFFER_FROM_NATIVE_HISTORY")
+    # Funding is only provable from current returned balance when the broker
+    # has made no newer trades since the uploaded statement. Report cannot
+    # invent missing native funding rows.
+    funds_from_cash=False
+    if not newer:
+        funds_from_cash=(int(f["broker_deals_count"])==(
+                src["source_trade_deals"]+src["source_funding_deals"])
+            and abs(Decimal(str(f["balance_usd"]))-Decimal(str(src["source_balance_usd"])))<=Decimal(".005")
+            and abs(Decimal(str(f["balance_usd"]))-money
+                    -Decimal(str(src["source_funding_total_usd"])))<=Decimal(".005"))
+    # Current 0512 open-position identity is only a CURRENT account check,
+    # not a guarantee the position remains open forever.
+    pos=f.get("positions",[])
+    if not isinstance(pos,list):pos=[]
+    current=["|".join((str(v["ticket"]),v["symbol"].lower(),v["side"].lower(),
+            numeric(v["volume"]),numeric(v["open_price"]))) for v in pos]
+    open_match=normalized_digest(current)==src["source_open_position_identity_digest"]
+    return {"status":"EXACT_REPORT_TRADE_ROWS_MATCH_NATIVE",
+            "source_trade_deals_matched":len(trade),
+            "source_funding_rows_count_matched":funds_from_cash,
+            "source_report_cash_to_native_match":funds_from_cash,
+            "source_statement_trade_digest_sha256":src["source_native_canonical_digest"],
+            "native_open_position_still_matches_uploaded_snapshot":open_match,
+            "newer_broker_trade_deals_outside_uploaded_report":len(newer)}
+
+def evaluate():
+    manifest=source_json(MANIFEST,limit=20000)
+    records=validate_manifest(manifest)
+    manifest_digest=hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(",",":"),
+                                  ensure_ascii=False).encode()).hexdigest()
+    report={"schema":"abutron.owner_uploaded_statement_native_crosscheck.readonly.v1",
+            "checked_at_utc":datetime.now(timezone.utc).isoformat(),
+            "source_manifest_sha256":manifest_digest,
+            "source_class":"USER_UPLOADED_MT5_XLSX",
+            "source_original_workbooks_present_on_server":False,
+            "historical_equity_extrema_certified":False,
+            "independent_broker_inception_certified":False,
+            "original_ea_evidence_recovered":False,
+            "full_owner_risk_certified":False,
+            "crm_switches_modified":False,"orders_submitted":0,"accounts":{}}
+    for suffix,handler in (("6207",match_6207),("0512",match_0512)):
+        try:
+            proof=handler(records[suffix])
+            proof["source_original_workbook_sha256"]=records[suffix]["source_xlsx_sha256"]
+            proof["source_coverage_ending_at"]=records[suffix]["source_last_trade_deal"]
+        except (ValueError,KeyError,TypeError,OSError,sqlite3.Error,UnicodeError,OverflowError) as exc:
+            proof={"status":"SOURCE_UNVERIFIED","reason_code":(
+                str(exc) if re.fullmatch("[A-Z0-9_]{5,100}",str(exc)) else type(exc).__name__)}
+        report["accounts"]["••••"+suffix]=proof
+    report["both_owner_uploads_currently_crosschecked"]=all(
+        v.get("status","").startswith("EXACT_REPORT_")
+        for v in report["accounts"].values())
+    return report
+
+def publish(report):
+    fd,p=tempfile.mkstemp(prefix=".statement-proof-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600)
+            json.dump(report,f,sort_keys=True,separators=(",",":"))
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(p,OUT)
+    finally:
+        if os.path.exists(p):os.unlink(p)
+
+def selftest():
+    a=canonical("12","34","BUY","IN","0.1000","5.2000","-0.10",0,0,"1.20")
+    b=canonical("12","34","buy","in","0.1","5.2","-0.1","0","0","1.2")
+    assert a==b
+    assert normalized_digest([a,b])==normalized_digest([b,a])
+    try:numeric("NaN")
+    except ValueError:pass
+    else:raise AssertionError("NAN_ACCEPTED")
+    print("OWNER_TWO_ACCOUNT_STATEMENT_NATIVE_CROSSCHECK_SELFTEST_3_PASS")
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE")
+    else:
+        report=evaluate()
+        publish(report)
+        print(json.dumps({"both_source_uploads_crosschecked":report["both_owner_uploads_currently_crosschecked"],
+            "account_status":{key:value["status"] for key,value in report["accounts"].items()},
+            "orders_submitted":report["orders_submitted"],
+            "independent_lifetime_certified":report["independent_broker_inception_certified"],
+            "equity_peaks_certified":report["historical_equity_extrema_certified"]}))

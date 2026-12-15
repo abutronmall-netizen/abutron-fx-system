@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Run: sudo /usr/local/sbin/abutron-rakazo-create-owner" >&2
+  exit 1
+fi
+if [[ ! -t 0 ]]; then
+  echo "Run this in an interactive SSH or hosting-console terminal so the password can remain private." >&2
+  exit 1
+fi
+cd /srv/rakazo
+readonly OWNER_EMAIL=<email>
+printf 'Creating private Rakazo account for %s\n' "$OWNER_EMAIL"
+read -r -s -p "Choose a new password (at least 16 characters): " OWNER_PASSWORD
+printf '\n'
+if [[ "${#OWNER_PASSWORD}" -lt 16 ]]; then
+  echo "Password must have at least 16 characters" >&2
+  exit 1
+fi
+read -r -s -p "Confirm password: " OWNER_PASSWORD_CONFIRM
+printf '\n'
+if [[ "$OWNER_PASSWORD" != "$OWNER_PASSWORD_CONFIRM" ]]; then
+  echo "Passwords do not match" >&2
+  exit 1
+fi
+unset OWNER_PASSWORD_CONFIRM
+export OWNER_EMAIL OWNER_PASSWORD
+docker compose --env-file .env -f docker-compose.images.yml -f docker-compose.override.yml exec -T -e OWNER_EMAIL -e OWNER_PASSWORD api node dist/cli/bootstrap-owner.js
+unset OWNER_PASSWORD
+printf 'Rakazo account bootstrap completed. Sign in at https://hermes.abutronfx.online/sign-in\n'
