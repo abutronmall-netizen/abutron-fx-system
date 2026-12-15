@@ -1,0 +1,31 @@
+[Unit]
+Description=APEX isolated DEMO account registration (no trading access)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=apexsignup
+Group=apexsignup
+WorkingDirectory=/opt/apex-signup
+ExecStart=/usr/bin/python3 -B /opt/apex-signup/registration.py
+Environment=APEX_DOCROOT=/var/www/apex-landing
+Environment=APEX_STATE_DIR=/var/lib/apex-signup
+Environment=APEX_SIGNUP_PORT=18889
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+ReadWritePaths=/var/lib/apex-signup
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=ABUTRON FP Markets original Qwen TradingAgents advisory only - NO ORDERS
+After=ollama-apex.service abutron-fp-partial-research.service
+Wants=ollama-apex.service
+ConditionPathExists=/var/lib/abutron-fp-scanner/partial-latest.json
+
+[Service]
+Type=oneshot
+User=apexagent
+Group=apexagent
+WorkingDirectory=/opt/apex/apps/tradingagents
+Environment=PYTHONPATH=/opt/apex/runtime
+ExecStart=/opt/apex/apps/tradingagents/.venv/bin/python -B /opt/apex-client-mt5/fpmarkets-scanner/fp_apex_ai_readonly.py
+TimeoutStartSec=260
+CPUQuota=100%
+Nice=12
+MemoryMax=3G
+TasksMax=60
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=no
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+ReadWritePaths=/var/lib/abutron-fp-scanner/ai

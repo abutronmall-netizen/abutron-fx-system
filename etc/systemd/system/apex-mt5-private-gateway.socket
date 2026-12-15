@@ -1,0 +1,13 @@
+[Unit]
+Description=APEX private customer MT5 identity socket (isolated, no trading)
+[Socket]
+ListenStream=/run/apex-mt5-private/verify.sock
+SocketMode=0660
+SocketUser=abutron_mt5_verify
+SocketGroup=apexsignup
+DirectoryMode=0755
+Accept=no
+RemoveOnStop=true
+Service=apex-mt5-private-gateway.service
+[Install]
+WantedBy=sockets.target

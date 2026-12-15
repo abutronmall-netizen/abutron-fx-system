@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON APEX FP Markets native-candle research scanner - NO ORDERS
+After=abutron-fpmarkets-native-feed.service abutron-client-mt5-manager.service
+Wants=abutron-fpmarkets-native-feed.timer
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-scanner
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-scanner/fp_apex_readonly_scanner.py
+TimeoutStartSec=35
+CPUQuota=60%
+MemoryMax=300M
+TasksMax=30
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-scanner

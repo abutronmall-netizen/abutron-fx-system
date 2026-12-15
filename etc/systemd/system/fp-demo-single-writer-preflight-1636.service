@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP DEMO 1636 account-bound APEX signal-to-native-order writer
+After=local-fs.target fp-native-reconcile-readonly-1636.service abutron-apex11-fp-1636-account-publisher-ro.service
+Wants=fp-native-reconcile-readonly-1636.service abutron-apex11-fp-1636-account-publisher-ro.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_apex11_1636.py
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_apex11_1636.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution/1636 /var/lib/private/abutron-client-mt5-80cf848587fcec6311dd93560c1c46c6/terminal/MQL5/Files/ABUTRON_FP
+CPUQuota=50%
+MemoryMax=250M
+TasksMax=18
+TimeoutStartSec=30

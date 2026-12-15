@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON FP Markets DEMO 0512 native broker authorization acknowledgement (NO ORDER DISPATCH)
+After=abutron-client-mt5-manager.service fp-native-history-readonly.service fp-native-reconcile-readonly.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_demo_activation_ack.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_demo_activation_ack.py
+StateDirectory=abutron-fp-execution
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/apex-signup /var/lib/abutron-fp-execution
+CPUQuota=45%
+MemoryMax=180M
+TasksMax=12
+TimeoutStartSec=20

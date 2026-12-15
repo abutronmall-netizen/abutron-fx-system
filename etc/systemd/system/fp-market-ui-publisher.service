@@ -1,0 +1,26 @@
+[Unit]
+Description=ABUTRON FP Markets native broker research to account-scoped UI (read only)
+After=abutron-fpmarkets-native-feed.service fp-apex-readonly-scanner.service fp-apex-ai-readonly.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-ui
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-ui/fp_ui_publish.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/apex/operator-live /var/lib/apex-signup
+MemoryMax=250M
+TasksMax=20
+CPUQuota=70%
+UMask=0077
+TimeoutStartSec=25

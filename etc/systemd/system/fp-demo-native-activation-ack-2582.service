@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP DEMO 2582 account-bound activation status ACK (NO ORDERS)
+After=local-fs.target fp-native-reconcile-readonly-2582.service abutron-fp2582-native-history-ro.service
+Wants=fp-native-reconcile-readonly-2582.service abutron-fp2582-native-history-ro.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_demo_activation_ack_2582.py
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_demo_activation_ack_2582.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution/2582 /var/lib/apex-signup
+CPUQuota=50%
+MemoryMax=250M
+TasksMax=18
+TimeoutStartSec=30

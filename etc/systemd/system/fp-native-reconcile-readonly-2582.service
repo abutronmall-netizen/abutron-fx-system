@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP DEMO 2582 independent broker-native reconciliation (READ ONLY)
+After=local-fs.target abutron-fp2582-native-history-ro.service
+Wants=abutron-fp2582-native-history-ro.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_native_reconcile_readonly_2582.py
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_native_reconcile_readonly_2582.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution/2582
+CPUQuota=50%
+MemoryMax=250M
+TasksMax=18
+TimeoutStartSec=30

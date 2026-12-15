@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON FP Markets 0512 DEMO selective TradingAgents native single-writer preflight
+After=abutron-fp-partial-research.service fp-native-reconcile-readonly.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_v1.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_v1.py
+StateDirectory=abutron-fp-execution
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution
+CPUQuota=50%
+MemoryMax=160M
+TasksMax=10
+TimeoutStartSec=20

@@ -1,0 +1,29 @@
+[Unit]
+Description=ABUTRON FP Markets DEMO 0512 authenticated broker-native reconciliation (READ ONLY)
+After=fp-native-history-readonly.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_native_reconcile_readonly.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_native_reconcile_readonly.py
+StateDirectory=abutron-fp-execution
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution
+CPUQuota=65%
+MemoryMax=220M
+TasksMax=20
+TimeoutStartSec=20

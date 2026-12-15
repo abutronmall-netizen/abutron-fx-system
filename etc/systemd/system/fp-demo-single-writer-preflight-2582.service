@@ -1,0 +1,27 @@
+[Unit]
+Description=ABUTRON FP DEMO 2582 APEX 1.1 single-writer dispatcher (account-scoped)
+After=local-fs.target fp-native-reconcile-readonly-2582.service abutron-apex11-fp-2582-account-publisher-ro.service
+Wants=fp-native-reconcile-readonly-2582.service abutron-apex11-fp-2582-account-publisher-ro.service
+ConditionPathExists=/opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_apex11_2582.py
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/apex-client-mt5/fpmarkets-execution
+ExecStart=/usr/bin/python3 -B /opt/apex-client-mt5/fpmarkets-execution/fp_signal_order_router_apex11_2582.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ReadWritePaths=/var/lib/abutron-fp-execution/2582 /var/lib/private/abutron-client-mt5-6c396441ac5d4b76b2f1ffaf2951beb3/terminal/MQL5/Files/ABUTRON_FP
+CPUQuota=50%
+MemoryMax=250M
+TasksMax=18
+TimeoutStartSec=30
