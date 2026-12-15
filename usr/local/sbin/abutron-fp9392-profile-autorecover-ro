@@ -1,0 +1,188 @@
+#!/usr/bin/python3
+"""Restore LIVE 9392 read-only native history indicators without switching away from native feed EA.
+Never changes CRM or trading switches, never sends orders.
+"""
+import os, re, json, time, stat, sqlite3, hashlib, subprocess, tempfile, fcntl
+from pathlib import Path
+from datetime import datetime, timezone
+
+CID="e905f3da0c2143b13f94efc08f46d0e3"
+LOGIN="<num>"
+STATE=Path("/var/lib/private/abutron-client-mt5-"+CID)
+MT5=STATE/"terminal"
+ROOT=Path("/var/lib/abutron-fp9392-profile-autorecover-ro")
+AUTH=Path("/run/abutron-client-mt5-"+CID+"/fp-mt5-xauthority")
+DB=Path("/var/lib/apex-signup/accounts.sqlite3")
+BINS={
+ "AbutronFPLiveHistory9392.ex5":"20d35b7cc302aa0f20ca35c62e58cced<num>bed503d60e011dc65b77db800",
+ "AbutronFPLiveHistory9392FullRangeV105.ex5":"0e5dc65e8dbab<num>dfc2093f38b57367ca75fb94cbecbf70e9e7b04e7790"
+}
+def command(args, env=None, timeout=4):
+    return subprocess.run(args,env=env,capture_output=True,text=True,timeout=timeout,check=True).stdout.strip()
+def result(status, **extra):
+    value={"schema":"abutron.fp9392.native_history_gui_autorecovery.ro.v1",
+      "checked_utc":datetime.now(timezone.utc).isoformat(),
+      "account_masked":"••••9392","status":status,"orders_sent":0,
+      "crm_modified":False,"live_trading_modified":False,
+      "full_broker_lifetime_certified":False,**extra}
+    fd,tmp=tempfile.mkstemp(prefix=".profile-recovery-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as handle:
+            os.fchmod(handle.fileno(),0o600)
+            json.dump(value,handle,sort_keys=True)
+            handle.write("\n");handle.flush();os.fsync(handle.fileno())
+        os.replace(tmp,ROOT/"latest.json")
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    if status=="ATTACH_IN_PROGRESS":
+        persist("attempt-ledger.json",{"session_nonce_sha256":extra["session_nonce_sha256"],
+                "attempts_this_nonce":extra["attempts_this_nonce"],
+                "attempt_epoch":extra["attempt_epoch"]})
+    if status=="RESTORED_V1_AND_FULLRANGE":
+        health=json.loads((STATE/"worker-health.json").read_text())
+        nonce=health["nonce"]
+        if (health.get("status")!="CONNECTED" or health.get("heartbeat_fresh") is not True
+            or hashlib.sha256(nonce.encode()).hexdigest()!=extra["session_nonce_sha256"]):
+            raise RuntimeError("RECOVERY_RECEIPT_NATIVE_IDENTITY_MISMATCH")
+        files=MT5/"MQL5/Files"
+        names=["ABUTRON_FP_ACCOUNT_HISTORY_V1_"+nonce+".txt",
+               "ABUTRON_FP_ACCOUNT_ALLTIME_V105_"+nonce+".txt"]
+        evidence={}
+        for name in names:
+            file=files/name
+            if file.is_symlink() or not file.is_file() or time.time()-file.stat().st_mtime>30:
+                raise RuntimeError("RECOVERY_RECEIPT_NATIVE_SOURCE_NOT_FRESH")
+            evidence[name.split("_ACCOUNT_")[1].split("_")[0]]={
+                "sha256":hashlib.sha256(file.read_bytes()).hexdigest(),
+                "verified_mtime_utc":datetime.fromtimestamp(file.stat().st_mtime,timezone.utc).isoformat()}
+        persist("last-successful-recovery.json",{
+            "schema":"abutron.fp9392.host_native_reattachment_attestation.ro.v1",
+            "account_masked":"••••9392","checked_utc":value["checked_utc"],
+            "session_nonce_sha256":extra["session_nonce_sha256"],
+            "native_exporter_file_digests":evidence,
+            "native_broker_heartbeat_rechecked":True,
+            "trading_changes":False,"orders_sent":0,
+            "independent_broker_lifetime_certification":False})
+    print(json.dumps({"status":status,"attempts":value.get("attempts_this_nonce",0)}))
+def persist(name,data):
+    fd,tmp=tempfile.mkstemp(prefix=".recovery-proof-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as handle:
+            os.fchmod(handle.fileno(),0o600);json.dump(data,handle,sort_keys=True)
+            handle.write("\n");handle.flush();os.fsync(handle.fileno())
+        os.replace(tmp,ROOT/name)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+def xvfb():
+    lines=command(["ps","-eo","comm=,args="]).splitlines()
+    candidates=[]
+    for line in lines:
+        words=line.strip().split()
+        if words and words[0]=="Xvfb" and str(AUTH) in words:
+            m=re.search(r"\bXvfb\s+(:\d+)\b",line)
+            if m:candidates.append(m.group(1))
+    if len(candidates)!=1:raise RuntimeError("ISOLATED_XVFB_NOT_UNIQUE")
+    if not AUTH.is_file() or AUTH.is_symlink():raise RuntimeError("XAUTHORITY_MISSING")
+    return candidates[0]
+def run():
+    if ROOT.is_symlink() or ROOT.stat().st_uid!=0 or ROOT.stat().st_mode & 0o077:
+        raise RuntimeError("RECOVERY_DIRECTORY_UNTRUSTED")
+    with sqlite3.connect("file:"+str(DB)+"?mode=ro",uri=True,timeout=5) as db:
+        db.execute("PRAGMA query_only=ON")
+        a=db.execute("SELECT account_reference,broker,environment,broker_server,status FROM apex_mt5_connections WHERE id=?",(CID,)).fetchone()
+        b=db.execute("SELECT desired_enabled,effective_enabled FROM apex_trade_controls WHERE connection_id=?",(CID,)).fetchone()
+    if a!=(LOGIN,"FP Markets","LIVE","FPMarketsSC-Live","CONNECTED") or b!=(0,0):
+        result("SKIP_IDENTITY_OR_OFFLINE_OR_TRADE_SWITCH");return
+    doc=json.loads((STATE/"worker-health.json").read_text())
+    nonce=doc.get("nonce")
+    if (doc.get("id")!=CID or doc.get("broker")!="FP Markets" or
+        doc.get("mode")!="LIVE" or doc.get("server")!="FPMarketsSC-Live" or
+        doc.get("status")!="CONNECTED" or doc.get("heartbeat_fresh") is not True or
+        not isinstance(nonce,str) or not re.fullmatch("[0-9a-f]{32}",nonce) or
+        time.time()-(STATE/"worker-health.json").stat().st_mtime>20):
+        result("SKIP_NATIVE_WORKER_NOT_ATTESTED");return
+    files=MT5/"MQL5/Files"
+    hb=files/("ABUTRON_SESSION_HEARTBEAT_V1_"+nonce+".txt")
+    if not hb.is_file() or time.time()-hb.stat().st_mtime>20:
+        result("SKIP_NATIVE_FEED_HEARTBEAT_MISSING");return
+    for name,digest in BINS.items():
+        file=MT5/"MQL5/Indicators/ABUTRON"/name
+        if file.is_symlink() or not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest()!=digest:
+            raise RuntimeError("HISTORY_BINARY_PIN_MISMATCH")
+    names=["ABUTRON_FP_ACCOUNT_HISTORY_V1_"+nonce+".txt",
+           "ABUTRON_FP_ACCOUNT_ALLTIME_V105_"+nonce+".txt"]
+    good=[(files/n).is_file() and not (files/n).is_symlink() and
+          0<=time.time()-(files/n).stat().st_mtime<100 for n in names]
+    if all(good):
+        result("NATIVE_V1_AND_FULLRANGE_FRESH",session_nonce_sha256=hashlib.sha256(nonce.encode()).hexdigest());return
+    previous={}
+    try:previous=json.loads((ROOT/"attempt-ledger.json").read_text())
+    except (OSError,ValueError):pass
+    noncehash=hashlib.sha256(nonce.encode()).hexdigest()
+    count=previous.get("attempts_this_nonce",0) if previous.get("session_nonce_sha256")==noncehash else 0
+    if count>=2:
+        result("BLOCKED_RECOVERY_RETRIES_EXHAUSTED",session_nonce_sha256=noncehash,attempts_this_nonce=count);return
+    if (previous.get("session_nonce_sha256")==noncehash and
+        time.time()-previous.get("attempt_epoch",0)<120):
+        result("SKIP_RECOVERY_COOLDOWN",session_nonce_sha256=noncehash,
+               attempts_this_nonce=count,attempt_epoch=previous.get("attempt_epoch"));return
+    display=xvfb()
+    env={**os.environ,"DISPLAY":display,"XAUTHORITY":str(AUTH)}
+    dims=command(["xdpyinfo"],env=env)
+    if not re.search(r"dimensions:\s+1280x800",dims):
+        raise RuntimeError("UNEXPECTED_DESKTOP_GEOMETRY")
+    windows=command(["xdotool","search","--onlyvisible","--name","FPMarketsSC-Live"],env=env).splitlines()
+    main=[]
+    for wid in windows:
+        title=command(["xdotool","getwindowname",wid],env=env)
+        if title.startswith(LOGIN+" - FPMarketsSC-Live - "):main.append(wid)
+    if len(main)!=1:raise RuntimeError("BROKER_MAIN_WINDOW_NOT_UNIQUE")
+    try:
+        other=command(["xdotool","search","--onlyvisible","--name","Welcome to LiveUpdate"],env=env)
+    except subprocess.CalledProcessError:
+        other=""
+    if other:
+        candidates=other.splitlines()
+        if len(candidates)!=1 or command(["xdotool","getwindowname",candidates[0]],env=env)!="Welcome to LiveUpdate":
+            raise RuntimeError("LIVEUPDATE_DIALOG_NOT_UNIQUE")
+        geometry=command(["xdotool","getwindowgeometry","--shell",candidates[0]],env=env)
+        dims=dict(line.split("=",1) for line in geometry.splitlines() if "=" in line)
+        x,y,w,h=(int(dims[z]) for z in ("X","Y","WIDTH","HEIGHT"))
+        if not (430<=w<=470 and 130<=h<=145 and x>=0 and y>=0 and x+w<=1280 and y+h<=800):
+            raise RuntimeError("LIVEUPDATE_DIALOG_GEOMETRY_UNEXPECTED")
+        command(["xdotool","mousemove","--sync",str(x+281),str(y+113),"click","1"],env=env)
+        time.sleep(.7)
+        try:
+            if command(["xdotool","search","--onlyvisible","--name","^Welcome to LiveUpdate$"],env=env):
+                raise RuntimeError("LIVEUPDATE_DIALOG_NOT_DISMISSED")
+        except subprocess.CalledProcessError:
+            pass
+    def click(x,y,n=1):
+        command(["xdotool","mousemove","--sync",str(x),str(y),"click","--repeat",str(n),"--delay","140","1"],env=env)
+    result("ATTACH_IN_PROGRESS",session_nonce_sha256=noncehash,attempts_this_nonce=count+1,attempt_epoch=time.time())
+    # Preserve native feed EA on second chart: only attach indicators to first chart.
+    click(269,40);time.sleep(.25)
+    click(295,141);time.sleep(.4)  # Window > Tile Vertically
+    click(495,204);time.sleep(.2)  # left chart (no EA)
+    click(13,320);time.sleep(.3)  # expand Indicators
+    click(31,375);time.sleep(.3)  # expand ABUTRON category
+    click(166,375,2);time.sleep(.7) # V1
+    click(755,598);time.sleep(.55)
+    click(166,392,2);time.sleep(.7) # V105
+    click(755,598);time.sleep(3)
+    check=json.loads((STATE/"worker-health.json").read_text())
+    if check.get("nonce")!=nonce or check.get("status")!="CONNECTED" or check.get("heartbeat_fresh") is not True:
+        result("FAILED_NATIVE_FEED_LOST",session_nonce_sha256=noncehash,
+            attempts_this_nonce=count+1,attempt_epoch=time.time());return
+    good=[(files/n).is_file() and not (files/n).is_symlink() and
+          0<=time.time()-(files/n).stat().st_mtime<25 for n in names]
+    result("RESTORED_V1_AND_FULLRANGE" if all(good) else "FAILED_NO_NATIVE_OUTPUT",
+          session_nonce_sha256=noncehash,attempts_this_nonce=count+1,attempt_epoch=time.time())
+if __name__=="__main__":
+    ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (ROOT/".lock").open("a+") as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        try:run()
+        except Exception as e:
+            result("FAILED_"+type(e).__name__,error_code=str(e)[:160])
+            raise

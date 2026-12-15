@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+"""Copy-only account-bound original FP DEMO receipts/evidence, never certify broker ACK or trade."""
+from pathlib import Path
+import datetime as dt
+import hashlib, json, os, re, runpy, fcntl, tempfile, stat
+from typing import Any
+
+BASE=Path("/var/lib/abutron-native-multiaccount-receipt-archive")
+PRIVATE=Path("/var/lib/private")
+LIB=runpy.run_path("/usr/local/sbin/abutron-fp0512-native-receipt-archive-ro",run_name="import_only")
+read=LIB["secure_regular_bytes"]
+preserve=LIB["preserve"]
+ACCOUNTS={
+"0512":("35b81a287b6a030f2f46ff426b135e6c","<num>"),
+"1636":("80cf848587fcec6311dd93560c1c46c6","<num>"),
+"1622":("14eef404262094655b2040c8ced86a53","<num>"),
+"2582":("6c396441ac5d4b76b2f1ffaf2951beb3","<num>")}
+SHA64=re.compile(r"^[0-9a-f]{64}\.txt$")
+NONCE=re.compile(r"^[0-9a-f]{32}$")
+
+def trusted_folder(folder):
+    if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid!=0 or folder.stat().st_mode&0o077:
+        raise ValueError("ARCHIVE_FOLDER_UNTRUSTED")
+
+def account(suffix,cid,login):
+    source=PRIVATE/("abutron-client-mt5-"+cid)
+    h=source/"worker-health.json"
+    if not h.exists():
+        return dict(account_masked="••••"+suffix,status="NO_WORKER_HEALTH",preserved=0)
+    health=json.loads(read(h,30000))
+    nonce=health.get("nonce")
+    if (health.get("id")!=cid or health.get("broker")!="FP Markets" or health.get("mode")!="DEMO"
+        or health.get("server")!="FPMarketsSC-Demo" or not isinstance(nonce,str)
+        or not NONCE.fullmatch(nonce)):
+        raise ValueError("NATIVE_ACCOUNT_IDENTITY_INVALID:"+suffix)
+    work=source/"terminal/MQL5/Files/ABUTRON_FP"
+    account_root=BASE/("demo-"+suffix)
+    account_root.mkdir(mode=0o700,exist_ok=True);trusted_folder(account_root)
+    session=account_root/hashlib.sha256(nonce.encode()).hexdigest()[:24]
+    session.mkdir(mode=0o700,exist_ok=True);trusted_folder(session)
+    counts={};added=0;mutable_position_evidence_updates=0
+    for group in ("receipts","evidence","optionc_v2"):
+        folder=work/group
+        if not folder.exists():
+            counts[group]=0;continue
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError("NATIVE_SOURCE_FOLDER_INVALID:"+suffix)
+        files=list(folder.glob("*.txt"))
+        if len(files)>10000:raise ValueError("SOURCE_FILES_LIMIT")
+        dest=session/group
+        dest.mkdir(mode=0o700,exist_ok=True);trusted_folder(dest)
+        for f in files:
+            if not SHA64.fullmatch(f.name):raise ValueError("ORIGINAL_FILE_NAME_UNVERIFIED")
+            body=read(f,2_000_000)
+            lines=body.decode("utf-8-sig").splitlines()
+            if group=="receipts":
+                if (len(lines)!=10 or lines[0]!="APEX_FP_NATIVE_V1" or lines[1]!=f.stem
+                    or lines[2] not in ("ACK","BLOCKED","UNKNOWN")
+                    or lines[7:]!=[nonce,login,"FPMarketsSC-Demo"]):
+                    raise ValueError("ORIGINAL_RECEIPT_IDENTITY_UNVERIFIED:"+suffix)
+            elif group=="evidence":
+                if (len(lines)!=19 or lines[0]!="APEX_FP_BROKER_POSITION_V1"
+                    or lines[1]!=f.stem or lines[2]!=nonce or lines[3]!=login):
+                    raise ValueError("ORIGINAL_POSITION_EVIDENCE_IDENTITY_UNVERIFIED:"+suffix)
+            else:
+                if (len(lines)<5 or lines[1]!=f.stem or nonce not in lines[:6]
+                    or login not in lines[:8]):
+                    raise ValueError("ORIGINAL_INTENT_IDENTITY_UNVERIFIED:"+suffix)
+            target=dest/f.name
+            # Native position-proof files are re-published as price and risk change.
+            # Preserve the first original, but never overwrite or repeatedly clone
+            # dynamic snapshots into an unbounded immutable receipt archive.
+            if group=="evidence" and (target.exists() or target.is_symlink()):
+                initial=read(target,2_000_000)
+                if initial!=body:
+                    mutable_position_evidence_updates+=1
+                    continue
+            status,_=preserve(target,body)
+            added+=status=="created"
+        counts[group]=len(files)
+    return dict(account_masked="••••"+suffix,status="ORIGINAL_NATIVE_FILES_PRESERVED",
+                session_nonce_hash=hashlib.sha256(nonce.encode()).hexdigest(),
+                current_session_source_files=counts, newly_preserved=added,
+                mutable_position_evidence_files_changed=mutable_position_evidence_updates,
+                mutable_position_evidence_current_snapshot_certified_by_archive=False,
+                original_receipts_independently_broker_certified=False)
+
+def main():
+    BASE.mkdir(mode=0o700,parents=True,exist_ok=True);trusted_folder(BASE)
+    with (BASE/".lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        rows=[account(suffix,*x) for suffix,x in ACCOUNTS.items()]
+        summary={"schema":"abutron.native_fp_multiaccount_original_receipt_archive.ro.v1",
+                 "checked_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+                 "accounts":rows,"account_count":len(rows),
+                 "original_receipts_reconstructed":False,
+                 "broker_ack_certified_by_archive":False,
+                 "orders_sent":0,"crm_switches_modified":False}
+        fd,tmp=tempfile.mkstemp(prefix=".native-archive-",dir=BASE)
+        try:
+            with os.fdopen(fd,"w") as f:
+                os.fchmod(f.fileno(),0o600);json.dump(summary,f,sort_keys=True)
+                f.write("\n");f.flush();os.fsync(f.fileno())
+            os.replace(tmp,BASE/"latest.json")
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+        print(json.dumps({"status":"COPY_ONLY_ARCHIVED","new_files":sum(x.get("newly_preserved",0) for x in rows),
+              "fp_demo_account_sets":len(rows),"orders_sent":0}))
+
+if __name__=="__main__":main()

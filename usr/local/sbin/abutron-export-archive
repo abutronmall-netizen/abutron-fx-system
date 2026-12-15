@@ -1,0 +1,490 @@
+#!/usr/bin/python3
+"""Daily archive of aged V9 writer export snapshots (demos 0512/1622/1636/2582 + live 5274).
+
+Archives — does not delete without a verified tar.zst — only exact allow-listed
+nonce-stamped export files whose mtime is older than 24 hours, never the newest
+file of each type, and never receipts, commands, logs, secrets, feed files,
+MARKET_V3 jsonl, M1TV, engine.db, or anything outside the labelled Files dirs.
+
+Why archive rather than delete: runtime only reads the latest snapshot (plus a
+10-minute exposure window and recent receipts, which we never touch), but the
+quote and order-flow snapshots can hold unique 5-second spread / tick-like
+history that may help entry research. MARKET_V3 jsonl is left in place.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+MIN_AGE_SEC = 24 * 3600
+ARCHIVE_ROOT = Path("/var/lib/abutron-export-archive")
+LOCK_PATH = "/run/abutron-export-archive.lock"
+LOGINS_RE = re.compile(r"(^|[^0-9])[0-9]{7,8}([^0-9]|$)")
+
+# Exact allow-list. No broad wildcards. LAST/receipts/commands do not match.
+TYPES = (
+    ("ACCOUNT", re.compile(r"^ABUTRON_NATIVE_ACCOUNT_V2_\d+_\d+\.txt$")),
+    ("BARS", re.compile(r"^ABUTRON_NATIVE_BARS_V2_\d+_\d+\.txt$")),
+    ("QUOTES", re.compile(r"^ABUTRON_NATIVE_QUOTES_V2_\d+_\d+\.txt$")),
+    ("ORDER_FLOW", re.compile(r"^ABUTRON_ORDER_FLOW_V2_\d+_\d+\.txt$")),
+    ("EXPOSURE", re.compile(r"^ABUTRON_NATIVE_EXPOSURE_V2_ABUTRON_NATIVE_\d+_\d+\.txt$")),
+)
+
+DEMO_CIDS = {
+    "0512": "35b81a287b6a030f2f46ff426b135e6c",
+    "1622": "14eef404262094655b2040c8ced86a53",
+    "1636": "80cf848587fcec6311dd93560c1c46c6",
+    "2582": "6c396441ac5d4b76b2f1ffaf2951beb3",
+}
+LIVE5274_CID_PREFIX = "457d7f5c"
+PRIVATE_ROOT = Path("/var/lib/private")
+
+
+def mask(s: str) -> str:
+    return LOGINS_RE.sub(r"\1<num>\2", LOGINS_RE.sub(r"\1<num>\2", str(s)))
+
+
+def redact_name(name: str) -> str:
+    return re.sub(r"\d+", "<digits>", name)
+
+
+def log(msg: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"{ts} {mask(msg)}", flush=True)
+
+
+def classify(name: str) -> str | None:
+    for typ, rx in TYPES:
+        if rx.fullmatch(name):
+            return typ
+    return None
+
+
+def resolve_5274_files() -> Path:
+    matches = sorted(
+        p / "terminal" / "MQL5" / "Files"
+        for p in PRIVATE_ROOT.glob(f"abutron-client-mt5-{LIVE5274_CID_PREFIX}*")
+        if (p / "terminal" / "MQL5" / "Files").is_dir()
+    )
+    if len(matches) != 1:
+        raise SystemExit(f"LIVE5274_PATH_COUNT {len(matches)} (expected 1)")
+    return matches[0]
+
+
+def files_dir_for(label: str) -> Path:
+    if label == "5274":
+        return resolve_5274_files()
+    cid = DEMO_CIDS[label]
+    return PRIVATE_ROOT / f"abutron-client-mt5-{cid}" / "terminal" / "MQL5" / "Files"
+
+
+def assert_safe_files_dir(path: Path) -> Path:
+    path = Path(path)
+    if path.is_symlink():
+        raise SystemExit(f"REFUSE_SYMLINK_FILESDIR {path}")
+    if not path.is_dir():
+        raise SystemExit(f"MISSING_FILESDIR {path}")
+    resolved = path.resolve()
+    if not str(resolved).endswith("/terminal/MQL5/Files"):
+        raise SystemExit(f"UNEXPECTED_FILESDIR {resolved}")
+    if not str(resolved).startswith("/var/lib/private/abutron-client-mt5-"):
+        raise SystemExit(f"UNEXPECTED_FILESDIR_ROOT {resolved}")
+    return resolved
+
+
+def iter_candidates(files_dir: Path, now: float, min_age: int):
+    """Return (typ, path, st) for allow-listed regular files older than min_age.
+
+    The newest file of each type is never selected, even if it is old.
+    """
+    newest_mtime = {typ: -1.0 for typ, _ in TYPES}
+    newest_path = {typ: None for typ, _ in TYPES}
+    found = []
+    try:
+        names = os.listdir(files_dir)
+    except OSError as exc:
+        raise SystemExit(f"LISTDIR_FAILED {files_dir}: {exc}") from exc
+    for name in names:
+        typ = classify(name)
+        if typ is None:
+            continue
+        path = files_dir / name
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            continue
+        found.append((typ, path, st))
+        if st.st_mtime >= newest_mtime[typ]:
+            newest_mtime[typ] = st.st_mtime
+            newest_path[typ] = path
+    selected = []
+    skipped_newest = 0
+    skipped_fresh = 0
+    for typ, path, st in found:
+        if newest_path[typ] == path:
+            skipped_newest += 1
+            continue
+        if (now - st.st_mtime) < min_age:
+            skipped_fresh += 1
+            continue
+        selected.append((typ, path, st))
+    return selected, {
+        "scanned_allowlisted": len(found),
+        "selected": len(selected),
+        "kept_newest_of_type": skipped_newest,
+        "skipped_fresh": skipped_fresh,
+    }
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_list(paths, dest: Path) -> None:
+    # basenames only, one per line; tar -C files_dir
+    with open(dest, "w", encoding="utf-8") as fh:
+        for p in paths:
+            fh.write(p.name + "\n")
+
+
+def create_archive(files_dir: Path, paths, dest: Path) -> tuple[int, str]:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".partial")
+    if tmp.exists():
+        tmp.unlink()
+    list_path = dest.with_suffix(dest.suffix + ".filelist")
+    write_list(paths, list_path)
+    try:
+        cmd = [
+            "tar", "--zstd",
+            "--format=posix",
+            "--numeric-owner",
+            "--owner=0", "--group=0",
+            "--no-recursion",
+            "-C", str(files_dir),
+            "--files-from", str(list_path),
+            "-cf", str(tmp),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise SystemExit(
+                f"TAR_FAILED rc={proc.returncode} stderr={mask(proc.stderr[-2000:])}"
+            )
+        listed = subprocess.check_output(
+            ["tar", "--zstd", "-tf", str(tmp)], text=True
+        ).splitlines()
+        expected = {p.name for p in paths}
+        got = {os.path.basename(n.rstrip("/")) for n in listed if n.strip()}
+        if got != expected:
+            missing = expected - got
+            extra = got - expected
+            raise SystemExit(
+                f"TAR_VERIFY_MISMATCH missing={len(missing)} extra={len(extra)}"
+            )
+        # fsync archive then rename
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, dest)
+        dirfd = os.open(str(dest.parent), os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+        digest = sha256_file(dest)
+        return len(listed), digest
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+        if list_path.exists():
+            list_path.unlink()
+
+
+def remove_originals(files_dir: Path, paths) -> int:
+    removed = 0
+    for path in paths:
+        if path.parent != files_dir:
+            raise SystemExit(f"REFUSE_DELETE_OUTSIDE {path}")
+        if classify(path.name) is None:
+            raise SystemExit(f"REFUSE_DELETE_NOT_ALLOWLISTED {redact_name(path.name)}")
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise SystemExit(f"REFUSE_DELETE_NOT_REG {redact_name(path.name)}")
+        os.remove(path)
+        removed += 1
+    return removed
+
+
+def process_account(label: str, files_dir: Path, *, apply: bool, now: float,
+                    min_age: int, archive_root: Path) -> dict:
+    files_dir = assert_safe_files_dir(files_dir)
+    selected, stats = iter_candidates(files_dir, now, min_age)
+    by_type = defaultdict(lambda: {"n": 0, "bytes": 0})
+    total_bytes = 0
+    for typ, path, st in selected:
+        by_type[typ]["n"] += 1
+        by_type[typ]["bytes"] += st.st_size
+        total_bytes += st.st_size
+    result = {
+        "account": label,
+        "files_dir_ok": True,
+        "action": "apply" if apply else "dry-run",
+        "eligible": stats["selected"],
+        "eligible_bytes": total_bytes,
+        "by_type": {k: dict(v) for k, v in sorted(by_type.items())},
+        **stats,
+        "archived": False,
+        "removed": 0,
+        "archive_path": None,
+        "archive_sha256": None,
+    }
+    log(
+        f"{label} scanned={stats['scanned_allowlisted']} "
+        f"eligible={stats['selected']} bytes={total_bytes} "
+        f"kept_newest={stats['kept_newest_of_type']} "
+        f"fresh={stats['skipped_fresh']} types="
+        + ",".join(f"{k}:{v['n']}" for k, v in sorted(by_type.items()))
+    )
+    if not selected:
+        return result
+    if not apply:
+        return result
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest_dir = archive_root / label
+    dest = dest_dir / f"exports-{ts}.tar.zst"
+    paths = [p for _, p, _ in selected]
+    count, digest = create_archive(files_dir, paths, dest)
+    manifest = dest.with_suffix(".manifest")
+    with open(manifest, "w", encoding="utf-8") as fh:
+        fh.write(f"account={label}\n")
+        fh.write(f"created_utc={ts}\n")
+        fh.write(f"archive={dest.name}\n")
+        fh.write(f"sha256={digest}\n")
+        fh.write(f"files={count}\n")
+        fh.write(f"bytes_in={total_bytes}\n")
+        for typ, info in sorted(by_type.items()):
+            fh.write(f"type_{typ}={info['n']}:{info['bytes']}\n")
+        fh.write("names_redacted=\n")
+        for typ, path, _ in selected:
+            fh.write(f"  {typ} {redact_name(path.name)}\n")
+    removed = remove_originals(files_dir, paths)
+    result.update({
+        "archived": True,
+        "removed": removed,
+        "archive_path": str(dest),
+        "archive_sha256": digest,
+        "archive_files": count,
+        "archive_bytes": dest.stat().st_size,
+    })
+    log(
+        f"{label} archived files={count} removed={removed} "
+        f"tar_bytes={dest.stat().st_size} sha256={digest}"
+    )
+    if removed != count:
+        log(f"{label} WARN removed_mismatch removed={removed} archived={count}")
+    return result
+
+
+def acquire_lock():
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise SystemExit("LOCK_HELD")
+    return fd
+
+
+def run_selftest() -> int:
+    import shutil
+
+    tmp = Path(tempfile.mkdtemp(prefix="abutron-export-archive-selftest-"))
+    # Place a fake private root layout under tmp by monkeypatching? Instead
+    # call process_account with a constructed Files dir that we relax? We
+    # test the helpers plus a sandbox runner that uses the same functions
+    # except assert_safe_files_dir (path prefix). Keep tests tight.
+    try:
+        files = tmp / "files"
+        files.mkdir()
+        archive_root = tmp / "archive"
+        now = time.time()
+        old = now - (25 * 3600)
+        fresh = now - 3600
+        newest_old = now - (25 * 3600) + 10  # still old, but newest of type
+
+        def touch(name, mtime, content=b"x"):
+            p = files / name
+            p.write_bytes(content)
+            os.utime(p, (mtime, mtime))
+            return p
+
+        # Eligible old files (not newest)
+        touch("ABUTRON_NATIVE_BARS_V2_111_1000.txt", old, b"bars-old")
+        touch("ABUTRON_NATIVE_BARS_V2_111_2000.txt", newest_old, b"bars-newest-old")  # keep
+        touch("ABUTRON_NATIVE_QUOTES_V2_111_1000.txt", old, b"q-old")
+        touch("ABUTRON_NATIVE_QUOTES_V2_111_2000.txt", fresh, b"q-fresh")  # keep (fresh+newest)
+        touch("ABUTRON_NATIVE_ACCOUNT_V2_111_1000.txt", old, b"a-old")
+        touch("ABUTRON_NATIVE_ACCOUNT_V2_111_2000.txt", fresh, b"a-fresh")
+        touch("ABUTRON_ORDER_FLOW_V2_111_1000.txt", old, b"o-old")
+        touch("ABUTRON_ORDER_FLOW_V2_111_2000.txt", fresh, b"o-fresh")
+        touch("ABUTRON_NATIVE_EXPOSURE_V2_ABUTRON_NATIVE_111_1000.txt", old, b"e-old")
+        touch("ABUTRON_NATIVE_EXPOSURE_V2_ABUTRON_NATIVE_111_2000.txt", fresh, b"e-fresh")
+        # Must not touch
+        touch("ABUTRON_ORDER_FLOW_V2_LAST.txt", old, b"LAST")
+        touch("ABUTRON_NATIVE_RECEIPTS_V2_111_1000.txt", old, b"receipt")
+        touch("ABUTRON_NATIVE_TRAILING_V1_111.txt", old, b"trail")
+        touch("ABUTRON_FP_M1TV_V1.txt", old, b"m1tv")
+        touch("ABUTRON_ACTIVATION_SECRET.txt", old, b"secret")
+        touch("ABUTRON_REQ_PENDING.json", old, b"{}")
+        touch("ABUTRON_FP_QUOTES_V305_abc.txt", old, b"feed")
+        (files / "ABUTRON_V9_NATIVE").mkdir()
+        (files / "ABUTRON_V9_NATIVE" / "ABUTRON_NATIVE_MARKET_V3_US30_20261201.jsonl").write_bytes(
+            b"{}\n"
+        )
+        os.utime(files / "ABUTRON_V9_NATIVE" / "ABUTRON_NATIVE_MARKET_V3_US30_20261201.jsonl",
+                 (old, old))
+        # symlink that matches allow-list
+        os.symlink(
+            "ABUTRON_NATIVE_BARS_V2_111_1000.txt",
+            files / "ABUTRON_NATIVE_BARS_V2_111_9999.txt",
+        )
+        # dry-run first
+        selected, stats = iter_candidates(files, now, MIN_AGE_SEC)
+        names = sorted(p.name for _, p, _ in selected)
+        expect = [
+            "ABUTRON_NATIVE_ACCOUNT_V2_111_1000.txt",
+            "ABUTRON_NATIVE_BARS_V2_111_1000.txt",
+            "ABUTRON_NATIVE_EXPOSURE_V2_ABUTRON_NATIVE_111_1000.txt",
+            "ABUTRON_NATIVE_QUOTES_V2_111_1000.txt",
+            "ABUTRON_ORDER_FLOW_V2_111_1000.txt",
+        ]
+        if names != expect:
+            print("SELFTEST_SELECT_FAIL got", names, "expected", expect)
+            return 1
+        # newest bars (old) must be kept
+        if any(p.name.endswith("_2000.txt") and typ == "BARS" for typ, p, _ in selected):
+            print("SELFTEST_NEWEST_OLD_BAR_SELECTED")
+            return 1
+        # apply using create_archive/remove without assert_safe_files_dir
+        dest = archive_root / "test" / "exports-selftest.tar.zst"
+        paths = [p for _, p, _ in selected]
+        count, digest = create_archive(files, paths, dest)
+        removed = remove_originals(files, paths)
+        if count != 5 or removed != 5:
+            print("SELFTEST_COUNT_FAIL", count, removed)
+            return 1
+        # leftovers that must still exist
+        must = [
+            "ABUTRON_NATIVE_BARS_V2_111_2000.txt",
+            "ABUTRON_NATIVE_QUOTES_V2_111_2000.txt",
+            "ABUTRON_NATIVE_ACCOUNT_V2_111_2000.txt",
+            "ABUTRON_ORDER_FLOW_V2_111_2000.txt",
+            "ABUTRON_NATIVE_EXPOSURE_V2_ABUTRON_NATIVE_111_2000.txt",
+            "ABUTRON_ORDER_FLOW_V2_LAST.txt",
+            "ABUTRON_NATIVE_RECEIPTS_V2_111_1000.txt",
+            "ABUTRON_NATIVE_TRAILING_V1_111.txt",
+            "ABUTRON_FP_M1TV_V1.txt",
+            "ABUTRON_ACTIVATION_SECRET.txt",
+            "ABUTRON_REQ_PENDING.json",
+            "ABUTRON_FP_QUOTES_V305_abc.txt",
+            "ABUTRON_V9_NATIVE/ABUTRON_NATIVE_MARKET_V3_US30_20261201.jsonl",
+            "ABUTRON_NATIVE_BARS_V2_111_9999.txt",  # symlink remains
+        ]
+        missing = [n for n in must if not os.path.lexists(files / n)]
+        if missing:
+            print("SELFTEST_KEPT_MISSING", missing)
+            return 1
+        gone = [n for n in expect if (files / n).exists()]
+        if gone:
+            print("SELFTEST_STILL_PRESENT", gone)
+            return 1
+        if not os.path.islink(files / "ABUTRON_NATIVE_BARS_V2_111_9999.txt"):
+            print("SELFTEST_SYMLINK_CHANGED")
+            return 1
+        listed = subprocess.check_output(["tar", "--zstd", "-tf", str(dest)], text=True)
+        if set(listed.splitlines()) != set(expect):
+            print("SELFTEST_TAR_CONTENTS", listed)
+            return 1
+        if not digest:
+            print("SELFTEST_NO_DIGEST")
+            return 1
+        print("SELFTEST_OK files=5 sha256=" + digest)
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true", help="create archives and remove originals")
+    parser.add_argument("--dry-run", action="store_true", help="report eligible files only (default)")
+    parser.add_argument("--selftest", action="store_true", help="run a sandbox self-test and exit")
+    parser.add_argument("--archive-root", default=str(ARCHIVE_ROOT))
+    parser.add_argument("--min-age-seconds", type=int, default=MIN_AGE_SEC)
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return run_selftest()
+    if args.min_age_seconds < MIN_AGE_SEC and os.environ.get("ABUTRON_EXPORT_ARCHIVE_ALLOW_SHORT_AGE") != "1":
+        # Refuse to shorten the 24h floor on production dirs.
+        log("REFUSE_SHORT_MIN_AGE use --selftest or set ABUTRON_EXPORT_ARCHIVE_ALLOW_SHORT_AGE=1")
+        return 2
+    apply = bool(args.apply)
+    now = time.time()
+    archive_root = Path(args.archive_root)
+    lock_fd = None
+    if apply:
+        archive_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(archive_root, 0o700)
+        lock_fd = acquire_lock()
+    try:
+        labels = ("0512", "1622", "1636", "2582", "5274")
+        results = []
+        for label in labels:
+            files_dir = files_dir_for(label)
+            results.append(
+                process_account(
+                    label,
+                    files_dir,
+                    apply=apply,
+                    now=now,
+                    min_age=args.min_age_seconds,
+                    archive_root=archive_root,
+                )
+            )
+        eligible = sum(r["eligible"] for r in results)
+        bytes_ = sum(r["eligible_bytes"] for r in results)
+        removed = sum(r["removed"] for r in results)
+        log(
+            f"SUMMARY action={'apply' if apply else 'dry-run'} "
+            f"eligible={eligible} bytes={bytes_} removed={removed}"
+        )
+        return 0
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

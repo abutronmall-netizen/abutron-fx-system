@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /var/lib/abutron-hermes
+if [[ "${1:-}" == "chat" ]]; then
+  shift
+  exec /usr/bin/sudo -n -u abutronhermes -H /usr/bin/env HOME=/var/lib/abutron-hermes HERMES_HOME=/var/lib/abutron-hermes/.hermes /var/lib/abutron-hermes/.local/bin/hermes chat --cli --reasoning none "$@"
+fi
+exec /usr/bin/sudo -n -u abutronhermes -H /usr/bin/env HOME=/var/lib/abutron-hermes HERMES_HOME=/var/lib/abutron-hermes/.hermes /var/lib/abutron-hermes/.local/bin/hermes "$@"

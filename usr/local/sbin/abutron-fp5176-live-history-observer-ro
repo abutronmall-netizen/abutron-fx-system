@@ -1,0 +1,144 @@
+#!/usr/bin/python3
+"""FP Markets LIVE 5176: automated account-bound 90-day native history audit.
+
+Uses the existing pinned MQL5 read-only indicator and its validated parser.
+Appends evidence observations in local root-owned SQLite. Does not trade.
+"""
+from __future__ import annotations
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+
+CID="9928f<num>f81c2f00d1e86aaa3d5"
+PARSER=Path("/opt/apex-client-mt5/fpmarkets-history/fp_live_5176_native_history_ro.py")
+ROOT=Path("/var/lib/abutron-fp5176-live-history-observer")
+DB=ROOT/"observations.sqlite3"
+LATEST=ROOT/"latest.json"
+
+def verify(report):
+    acct=str(report.get("account",""))
+    if (report.get("schema")!="abutron.fp5176.live_history.readonly.v1"
+        or report.get("status")!="BROKER_HISTORY_VERIFIED"
+        or not acct.isdigit() or not acct.endswith("5176")
+        or not isinstance(report.get("currency"),str)
+        or not re.fullmatch(r"[A-Z0-9]{3,12}",report["currency"])
+        or report.get("live_execution_authorized") is not False
+        or report.get("risk_calculation_verified") is not False
+        or type(report.get("snapshot_timestamp")) is not int
+        or type(report.get("source_sha256")) is not str
+        or len(report.get("source_sha256"))!=64
+        or not all(c in "0123456789abcdef" for c in report["source_sha256"])
+        or type(report.get("deals_90_days")) is not int
+        or report["deals_90_days"]<0
+        or not isinstance(report.get("open_positions"),list)
+        or not isinstance(report.get("pending_orders"),list)):
+        raise ValueError("LIVE5176_INDEPENDENT_NATIVE_IDENTITY_INCOMPLETE")
+    return True
+
+def observer(report,db):
+    verify(report)
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("""CREATE TABLE IF NOT EXISTS immutable_observations(
+        broker_utc INTEGER PRIMARY KEY,
+        evidence_sha256 TEXT NOT NULL,
+        account_masked TEXT NOT NULL,
+        account_currency TEXT NOT NULL,
+        native_balance REAL NOT NULL,
+        native_equity REAL NOT NULL,
+        open_positions INTEGER NOT NULL,
+        pending_orders INTEGER NOT NULL,
+        trade_deals_in_90d INTEGER NOT NULL
+    )""")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        stamp=report["snapshot_timestamp"];checksum=report["source_sha256"]
+        row=db.execute("select evidence_sha256 from immutable_observations where broker_utc=?",(stamp,)).fetchone()
+        if row is None:
+            bal=report.get("balance",report.get("balance_usd")); eq=report.get("equity",report.get("equity_usd"))
+            db.execute("insert into immutable_observations values (?,?,?,?,?,?,?,?,?)",
+                (stamp,checksum,"••••5176",report["currency"],bal,eq,
+                 len(report["open_positions"]),len(report["pending_orders"]),report["deals_90_days"]))
+            newly=1
+        elif row[0]==checksum:newly=0
+        else:raise ValueError("SAME_BROKER_SECOND_CONFLICTING_NATIVE_SNAPSHOT")
+        if db.execute("pragma quick_check").fetchone()[0]!="ok":
+            raise ValueError("LIVE_HISTORY_OBSERVATION_DB_CORRUPT")
+        count,first,last=db.execute("select count(*),min(broker_utc),max(broker_utc) from immutable_observations").fetchone()
+        db.execute("COMMIT")
+    except:
+        db.execute("ROLLBACK")
+        raise
+    return {"new_native_observations":newly,"stored_native_observations":count,
+            "first_native_observation_utc":dt.datetime.fromtimestamp(first,dt.timezone.utc).isoformat(),
+            "latest_native_observation_utc":dt.datetime.fromtimestamp(last,dt.timezone.utc).isoformat()}
+
+def atomic(path,obj):
+    fd,temp=tempfile.mkstemp(prefix=".5176-verified-history-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600)
+            json.dump(obj,f,sort_keys=True,allow_nan=False)
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(temp,path)
+    finally:
+        if os.path.lexists(temp):os.unlink(temp)
+
+def run():
+    if ROOT.is_symlink() or ROOT.stat().st_uid!=0 or ROOT.stat().st_mode&0o077:
+        raise ValueError("LIVE_HISTORY_STORE_UNTRUSTED")
+    if PARSER.is_symlink() or not PARSER.is_file() or PARSER.stat().st_uid!=0:
+        raise ValueError("LIVE_HISTORY_NATIVE_PARSER_NOT_ROOTOWNED")
+    spec=importlib.util.spec_from_file_location("fp5176_pinned_native_parser",PARSER)
+    p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
+    report=p.current()
+    with sqlite3.connect(DB,timeout=10,isolation_level=None) as c:
+        info=observer(report,c)
+    out={"schema":"abutron.fp5176.live_native_window_observer.ro.v1",
+         "checked_at_utc":dt.datetime.now(dt.timezone.utc).isoformat(),
+         "account_masked":"••••5176","environment":"LIVE","broker":"FP Markets",
+         "status":"BROKER_NATIVE_90DAY_WINDOW_VERIFIED",
+         "native_history_source_sha256":report["source_sha256"],
+         "account_currency":report["currency"],
+         "current_balance":report.get("balance",report.get("balance_usd")),
+         "current_equity":report.get("equity",report.get("equity_usd")),
+         "current_positions_count":len(report["open_positions"]),
+         "current_pending_orders_count":len(report["pending_orders"]),
+         "selected_90day_native_deals":report["deals_90_days"],
+         "broker_full_lifetime_history_certified":False,
+         "broker_daystart_intraminute_peak_certified":False,
+         "all_account_funding_cashflows_certified":False,
+         "live_execution_authorized":False,"crm_switch_modified":False,"orders_submitted":0,
+         **info}
+    atomic(LATEST,out)
+    print(json.dumps(out,sort_keys=True))
+
+def selftest():
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="fp5176-history-test-") as folder:
+        sample={"schema":"abutron.fp5176.live_history.readonly.v1","status":"BROKER_HISTORY_VERIFIED",
+        "account":"<num>","live_execution_authorized":False,
+        "risk_calculation_verified":False,"snapshot_timestamp":1794949000,
+        "source_sha256":"a"*64,"deals_90_days":0,"open_positions":[],"pending_orders":[],
+        "currency":"ZAR","balance":0.0,"equity":0.0}
+        with sqlite3.connect(str(Path(folder)/"test.sqlite3"),isolation_level=None) as c:
+            assert observer(sample,c)["new_native_observations"]==1
+            assert observer(sample,c)["new_native_observations"]==0
+            try:observer(dict(sample,source_sha256="b"*64),c);raise AssertionError("MISSING_CONFLICT")
+            except ValueError:pass
+        for changed in (dict(sample,live_execution_authorized=True),
+                        dict(sample,account="<num>"),
+                        dict(sample,status="HOLD")):
+            try:verify(changed);raise AssertionError("MISSING_IDENTITY_FAIL")
+            except ValueError:pass
+    print("FP5176_NATIVE_HISTORY_OBSERVER_SELFTEST_PASS")
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE: --selftest or no args")
+    else:run()

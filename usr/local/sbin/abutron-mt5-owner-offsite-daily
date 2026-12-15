@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Abutron MT5 credential vault -> owner-public-key encrypted ONLY -> existing Drive destination.
+# Separate from V7 PostgreSQL backups; refuses plaintext upload or unattended decryption.
+set -Eeuo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+FPR=725f9881c7522a9e1d7fa1e753a04a56b4731c3bf8493a9644bcc002fdecdb59
+PUB="/etc/abutron/mt5-owner-escrow/recipient-${FPR}.raw"
+EXPORTER=/etc/abutron/mt5-owner-escrow/owner_public_escrow_v1.py
+ROOT=/var/backups/abutron-mt5-owner-escrow
+TOOL=/usr/local/sbin/abutron-rclone
+CONFIG=/etc/abutron/v7-offsite-rclone.conf
+REMOTE=abutron-v7-writer:
+LOCK=/run/lock/abutron-mt5-owner-escrow-offsite.lock
+[[ "$(id -u)" == 0 ]] || { echo MT5_BACKUP_ROOT_ONLY; exit 1; }
+exec 9>"$LOCK"
+flock -n 9 || { echo MT5_BACKUP_ALREADY_RUNNING; exit 1; }
+[[ "$(stat -c '%a %U:%G' "$ROOT")" == '700 root:root' ]] || { echo MT5_BACKUP_DIR_NOT_PRIVATE; exit 1; }
+[[ "$(stat -c '%a %U:%G' "$CONFIG")" == '600 root:root' ]] || { echo MT5_BACKUP_CLOUD_CONFIG_NOT_PRIVATE; exit 1; }
+[[ "$(stat -c '%a %U:%G' "$PUB")" == '400 root:root' ]] || { echo MT5_BACKUP_RECIPIENT_INVALID; exit 1; }
+[[ "$(stat -c '%s' "$PUB")" == '32' ]] || { echo MT5_BACKUP_RECIPIENT_SIZE_INVALID; exit 1; }
+[[ "$(sha256sum "$PUB" | cut -d' ' -f1)" == "$FPR" ]] || { echo MT5_BACKUP_RECIPIENT_MISMATCH; exit 1; }
+[[ "$(stat -c '%a %U:%G' "$EXPORTER")" == '500 root:root' ]] || { echo MT5_BACKUP_EXPORTER_NOT_PINNED; exit 1; }
+[[ "$(sha256sum "$EXPORTER" | cut -d' ' -f1)" == '189fa1a885c8251a2a12415f76c43b9b5c31cad4294d9380d9665ce4ae1139af' ]] || { echo MT5_BACKUP_EXPORTER_UNAPPROVED; exit 1; }
+[[ -x "$TOOL" ]] || { echo MT5_BACKUP_RCLONE_MISSING; exit 1; }
+[[ -f /var/lib/abutron-mt5-enrollment-vault/READINESS ]] || { echo MT5_BACKUP_VAULT_MISSING; exit 1; }
+NAME="abutron-mt5-owner-vault-$(date -u '+%Y%m%dT%H%M%SZ').escrow"
+OUT="$ROOT/$NAME"
+[[ ! -e "$OUT" && ! -L "$OUT" && ! -e "$OUT.sha256" ]] || { echo MT5_BACKUP_REPLAY_DENIED; exit 1; }
+python3 "$EXPORTER" --export --recipient-public-raw "$PUB" --confirm-fingerprint "$FPR" --output "$OUT" >/dev/null
+[[ "$(stat -c '%a %U:%G' "$OUT")" == '600 root:root' ]] || { echo MT5_BACKUP_CIPHERTEXT_PERMISSIONS_INVALID; exit 1; }
+sha="$(sha256sum "$OUT" | cut -d' ' -f1)"
+printf '%s  %s\n' "$sha" "$NAME" > "$OUT.sha256"
+chmod 600 "$OUT.sha256"
+"$TOOL" copyto "$OUT" "$REMOTE$NAME" --immutable --config "$CONFIG" --contimeout 15s --timeout 120s --retries 3 --low-level-retries 4 --log-level ERROR
+"$TOOL" copyto "$OUT.sha256" "$REMOTE$NAME.sha256" --immutable --config "$CONFIG" --contimeout 15s --timeout 60s --retries 3 --low-level-retries 4 --log-level ERROR
+got="$("$TOOL" cat "$REMOTE$NAME" --config "$CONFIG" --contimeout 15s --timeout 120s --retries 2 --log-level ERROR | sha256sum | cut -d' ' -f1)"
+sidecar="$("$TOOL" cat "$REMOTE$NAME.sha256" --config "$CONFIG" --contimeout 15s --timeout 60s --log-level ERROR | cut -c1-64)"
+[[ "$sha" == "$got" && "$sha" == "$sidecar" ]] || { echo MT5_BACKUP_OFFSITE_READBACK_MISMATCH; exit 1; }
+printf 'MT5_OWNER_ESCROW_DAILY_CIPHERTEXT_READBACK_PASS filename=%s checksum=%s\n' "$NAME" "$sha"
+printf 'NO_PRIVATE_RECOVERY_KEY_ON_SERVER; NO_PUBLIC_PASSWORD_UNLOCK; NO_LIVE_TRADING_AUTHORITY\n'

@@ -1,0 +1,203 @@
+#!/usr/bin/python3
+"""FP DEMO 0512: strict retrospective original-ACK versus broker-native deal audit.
+
+Read-only inputs. A verified historical receipt is never a newly authorized
+order, an activation ACK, or a substitute for missing source evidence.
+"""
+from __future__ import annotations
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import time
+
+CID="35b81a287b6a030f2f46ff426b135e6c"
+SOURCE=Path("/var/lib/abutron-fp0512-issue21-session-ledger")
+HISTORY=Path("/var/lib/apex-signup/fp-native-history")/(CID+".json")
+RECON=Path("/var/lib/abutron-fp-execution/reconciliation/latest.json")
+OUT=Path("/var/lib/abutron-fp0512-cross-session-ack-audit/latest.json")
+HEX64=re.compile(r"^[a-f0-9]{64}$")
+HEX32=re.compile(r"^[a-f0-9]{32}$")
+UTC=dt.timezone.utc
+
+def verified_bytes(path:Path,limit=<num>,maxage=None):
+    if path.is_symlink():raise ValueError("SYMLINK_SOURCE_UNTRUSTED")
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        a=os.fstat(fd)
+        if (not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or
+            a.st_mode&0o022 or a.st_size<1 or a.st_size>limit):
+            raise ValueError("SOURCE_FILE_NOT_TRUSTED")
+        if maxage is not None and not -6<=time.time()-a.st_mtime<=maxage:
+            raise ValueError("SOURCE_STALE")
+        data=os.read(fd,limit+1);b=os.fstat(fd)
+        if len(data)!=a.st_size or (a.st_dev,a.st_ino,a.st_mtime_ns,a.st_size)!=(b.st_dev,b.st_ino,b.st_mtime_ns,b.st_size):
+            raise ValueError("SOURCE_CHANGED_DURING_READ")
+        return data
+    finally:os.close(fd)
+
+def sha(blob):return hashlib.sha256(blob).hexdigest()
+
+def exact_entry(intent,receipt,deal):
+    if (deal.get("entry")!="IN" or deal.get("symbol")!=intent[5]
+        or deal.get("side")!=intent[6]
+        or str(deal.get("ticket"))!=receipt[5]
+        or str(deal.get("order_id"))!=receipt[4]):return False
+    try:
+        vol=float(deal["volume"]);entry=float(deal["price"])
+        lot=float(intent[9]);planned=float(intent[10])
+        stamp=int(receipt[6]);native_stamp=int(deal["broker_time"])
+        intent_stamp=int(intent[13])
+        # FP Markets broker timestamp is server-local +02:00 (verified
+        # against the signed native publisher offset=7200 seconds).
+        # Receipt timestamps are UTC; never compare raw broker time directly.
+        if not (0<vol and 0<entry and 0<lot and 0<planned):return False
+        if abs(vol-lot)>0.00001:return False
+        if abs(native_stamp-stamp-7200)>5:return False
+        if abs(intent_stamp-stamp)>600:return False
+        return True
+    except (TypeError,ValueError,IndexError,KeyError,OverflowError):return False
+
+def audit():
+    hd=json.loads(verified_bytes(HISTORY,<num>,180))
+    rec=json.loads(verified_bytes(RECON,500000,150))
+    if (hd.get("broker")!="FP Markets" or hd.get("environment")!="DEMO"
+        or hd.get("account_masked")!="••••0512"
+        or hd.get("history_verified_from_mt5") is not True
+        or hd.get("history_complete_within_selected_window") is not True
+        or rec.get("status")!="RECONCILED_READONLY"
+        or rec.get("broker")!="FP Markets"
+        or rec.get("environment")!="DEMO"
+        or rec.get("account_masked")!="••••0512"
+        or rec.get("history_sha256")!=hd.get("native_file_sha256")
+        or rec.get("broker_open_positions")!=hd.get("open_positions_count")
+        or rec.get("broker_pending_orders")!=hd.get("pending_orders_count")
+        or rec.get("native_broker_open_risk_verified") is not True
+        or rec.get("bridge_proof_matches_broker") is not True
+        or rec.get("blockers")):
+        raise ValueError("BROKER_HISTORY_OR_RECON_GENERATIONS_UNVERIFIED")
+    records=hd.get("trade_deals")
+    if not isinstance(records,list):raise ValueError("BROKER_DEAL_LEDGER_MISSING")
+    byticket={}
+    for d in records:
+        t=str(d.get("ticket"))
+        if not t.isdecimal() or t in byticket:raise ValueError("DUPLICATE_BROKER_DEAL")
+        byticket[t]=d
+    results=[]
+    seen_deals=set()
+    if SOURCE.is_symlink() or not SOURCE.is_dir():raise ValueError("SESSION_ARCHIVES_MISSING")
+    sessions=sorted(SOURCE.glob("session-*/manifest.json"))
+    if not sessions:raise ValueError("NO_SEALED_PRIOR_SESSION_ARCHIVES")
+    for manifest in sessions:
+        root=manifest.parent
+        blob=verified_bytes(manifest,250000)
+        expected=verified_bytes(root/"manifest.sha256",200).decode().split()[0]
+        if sha(blob)!=expected:raise ValueError("SEALED_MANIFEST_HASH_MISMATCH")
+        m=json.loads(blob)
+        nonce=m.get("session_nonce")
+        if (m.get("broker")!="FP Markets" or m.get("mode")!="DEMO"
+            or m.get("masked_account")!="••••0512" or m.get("broker_orders_submitted")!=0
+            or m.get("broker_receipt_lifecycle_unmodified") is not True
+            or not isinstance(nonce,str) or not HEX32.fullmatch(nonce)
+            or m.get("session_nonce_sha256")!=sha(nonce.encode())):
+            raise ValueError("SESSION_MANIFEST_IDENTITY_UNVERIFIED")
+        archive=m.get("files")
+        if not isinstance(archive,list) or not 1<=len(archive)<=10000:
+            raise ValueError("SESSION_FILE_LIST_INVALID")
+        for spec in archive:
+            name=spec.get("path")
+            if (not isinstance(name,str) or len(name)>180 or ".." in name
+                or not ((name.startswith("receipts/") or name.startswith("optionc_v2/") or name.startswith("evidence/")) and name.endswith(".txt")
+                        or name in ("broker-history.json","native-reconciliation.json"))):
+                raise ValueError("MANIFEST_PATH_INVALID")
+            file=root/name
+            body=verified_bytes(file,<num> if name.endswith(".json") else 30000)
+            if len(body)!=spec.get("bytes") or sha(body)!=spec.get("sha256"):
+                raise ValueError("SEALED_MEMBER_HASH_MISMATCH")
+        good=0;missing=[];total=0
+        for file in sorted((root/"receipts").glob("*.txt")):
+            r=verified_bytes(file,30000).decode("utf-8-sig").splitlines()
+            if (len(r)!=10 or r[:2]!=["APEX_FP_NATIVE_V1",file.stem]
+                or not HEX64.fullmatch(file.stem)
+                or r[2] not in ("ACK","BLOCKED","UNKNOWN")
+                or r[7:]!=[nonce,"<num>","FPMarketsSC-Demo"]):
+                raise ValueError("ARCHIVED_RECEIPT_INVALID")
+            if r[2]!="ACK":continue
+            total+=1
+            intentfile=root/"optionc_v2"/file.name
+            intent=verified_bytes(intentfile,30000).decode("utf-8-sig").splitlines()
+            if (len(intent)!=14 or intent[:3]!=["APEX_OPTIONC_NATIVE_RISK_INTENT_V2",file.stem,nonce]
+                or intent[3:5]!=["<num>","FPMarketsSC-Demo"] or
+                intent[6] not in ("BUY","SELL")):
+                raise ValueError("ARCHIVED_INTENT_IDENTITY_INVALID")
+            if not all(x.isdecimal() and int(x)>0 for x in r[4:6]):
+                raise ValueError("ARCHIVED_ACK_MISSING_NATIVE_IDS")
+            if r[5] in seen_deals:raise ValueError("REUSED_ACK_DEAL_ID")
+            seen_deals.add(r[5])
+            deal=byticket.get(r[5])
+            if deal is None or not exact_entry(intent,r,deal):
+                missing.append(file.stem)
+            else:good+=1
+        if total!=m.get("authenticated_native_ack_count") or total!=m.get("native_intent_count"):
+            raise ValueError("SEALED_ACK_COUNT_CHANGED")
+        results.append({"session_nonce_sha256":sha(nonce.encode()),
+                        "sealed_manifest_sha256":sha(blob),
+                        "archived_native_ack_count":total,
+                        "broker_verified_original_ack_entries":good,
+                        "unmatched_original_ack_entries":len(missing),
+                        "missing_original_ea_evidence_count":len(m.get("missing_native_evidence_files",[])),
+                        "all_original_ack_entry_deals_reconciled":good==total})
+    verified=sum(x["broker_verified_original_ack_entries"] for x in results)
+    total=sum(x["archived_native_ack_count"] for x in results)
+    return {"schema":"abutron.fp0512.original_prior_session_ack_vs_native_history.ro.v1",
+            "checked_at_utc":dt.datetime.now(UTC).isoformat(),
+            "account_masked":"••••0512","environment":"DEMO",
+            "independent_broker_source_sha256":hd.get("native_file_sha256"),
+            "broker_history_deals_in_selected_window":len(records),
+            "prior_sessions_verified":len(results),
+            "original_archived_native_ack_count":total,
+            "independently_matched_broker_entry_deals":verified,
+            "all_archived_original_ack_entry_deals_verified":verified==total,
+            "session_details":results,
+            "full_account_lifetime_receipt_coverage_certified":False,
+            "recovered_missing_receipts_or_evidence_fabricated":False,
+            "grants_new_trading_or_crm_authority":False,
+            "broker_orders_submitted":0}
+
+def write(doc):
+    parent=OUT.parent
+    if (parent.is_symlink() or not parent.is_dir() or parent.stat().st_uid!=0 or parent.stat().st_mode&0o077):
+        raise ValueError("OUTPUT_ROOT_OWNERSHIP_INVALID")
+    fd,tmp=tempfile.mkstemp(prefix=".cross-session-",dir=parent)
+    try:
+        with os.fdopen(fd,"w") as file:
+            os.fchmod(file.fileno(),0o600)
+            json.dump(doc,file,sort_keys=True,allow_nan=False,indent=2)
+            file.write("\n");file.flush();os.fsync(file.fileno())
+        os.replace(tmp,OUT)
+    finally:
+        if os.path.lexists(tmp):os.unlink(tmp)
+
+def selftest():
+    intent=["APEX_OPTIONC_NATIVE_RISK_INTENT_V2","x","nonce","<num>","FPMarketsSC-Demo","US30","SELL","1000","80","1.38","51278.45","51300","51000","1794926133"]
+    receipt=["APEX_FP_NATIVE_V1","x","ACK","...", "425336600","301657172","1794926133","nonce","<num>","FPMarketsSC-Demo"]
+    deal={"ticket":"301657172","order_id":"425336600","symbol":"US30","side":"SELL","entry":"IN","volume":1.38,"price":51278.45,"broker_time":1794933333}
+    assert exact_entry(intent,receipt,deal)
+    assert not exact_entry(intent,receipt,dict(deal,volume=1.29))
+    assert not exact_entry(intent,receipt,dict(deal,side="BUY"))
+    assert not exact_entry(intent,receipt,dict(deal,broker_time=1794933334+7200))
+    assert not exact_entry(intent,receipt,dict(deal,order_id="425336601"))
+    print("ORIGINAL_ACK_BROKER_MATCH_TESTS_5_PASS")
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE: --selftest or no args")
+    else:
+        report=audit()
+        write(report)
+        print(json.dumps({k:v for k,v in report.items() if k not in ("session_details",)},sort_keys=True))

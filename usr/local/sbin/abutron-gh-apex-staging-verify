@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# ABUTRON APEX 1.1.0: fixed staging verification entrypoint for the
+# unprivileged GitHub Actions runner. NO production deployment or orders.
+set -Eeuo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/bin
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
+
+[[ "$(id -u)" == "0" ]] || { echo 'ERROR_MUST_RUN_AS_ROOT_VIA_FIXED_SUDOERS_ENTRY'; exit 2; }
+BASE='/opt/abutron-apex11-staging/activation-contract-20261108'
+APP="$BASE/abutron_apex11_USER_DIRECTED_NO_EXTRA_GATES_20261108"
+PY='/opt/abutron-apex11-staging/clean-20261108/venv/bin/python'
+ZIP='/tmp/ABUTRON_APEX11_ACTIVATION_CONTRACT_STAGE_20261108.zip'
+EXPECTED='5f561e591a5645fa00bd98cfb6b7f89e22589af66ed242311cb85cb64ffcef04'
+
+# Any runner-controlled symlink, group/world-writable directory, or non-root
+# source file is an execution hazard when this script runs as root.
+for p in '/opt/abutron-apex11-staging' "$BASE" "$APP" "$APP/scripts" "$APP/abutron_replacement"; do
+  [[ -d "$p" && ! -L "$p" && $(stat -c '%u' "$p") == 0 ]] || { echo "UNTRUSTED_STAGE_DIRECTORY:$p"; exit 3; }
+  [[ -z "$(find "$p" -maxdepth 0 -perm /022 -print -quit)" ]] || { echo "WRITABLE_STAGE_DIRECTORY:$p"; exit 3; }
+done
+for p in "$APP/CHECKSUMS_SHA256.txt" "$APP/scripts/verify_production_sources.py" "$APP/scripts/verify_activation_sources.py" "$APP/scripts/inspect_activation_runtime.py" "$ZIP"; do
+  [[ -f "$p" && ! -L "$p" && $(stat -c '%u' "$p") == 0 ]] || { echo "UNTRUSTED_STAGE_FILE:$p"; exit 4; }
+done
+[[ -x "$PY" ]] || { echo 'PYTHON_VENV_NOT_FOUND'; exit 4; }
+
+echo '=== ABUTRON GITHUB PRIVILEGED STAGING VERIFICATION ==='
+echo "utc=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+echo "host=$(hostname)"
+printf '%s  %s\n' "$EXPECTED" "$ZIP" | sha256sum -c -
+python3 -m zipfile -t "$ZIP"
+cd "$APP"
+sha256sum --status -c CHECKSUMS_SHA256.txt
+printf '%s\n' 'SOURCE_CHECKSUMS_PASS'
+"$PY" -B -m pytest -q -p no:cacheprovider
+python3 -B scripts/verify_production_sources.py
+python3 -B scripts/verify_activation_sources.py
+python3 -B scripts/inspect_activation_runtime.py
+printf '%s\n' 'ABUTRON_GITHUB_STAGING_VERIFY_PASS'
+printf '%s\n' 'PRODUCTION_SERVICES_UNCHANGED LIVE_TRADING_UNCHANGED ORDERS_SUBMITTED=0_BY_THIS_COMMAND'

@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Fail-closed reconnection of FP LIVE 9392 READ-ONLY broker terminal only.
+Neither this script nor its timer enables trading or submits an order.
+A deliberate DISCONNECTED state is never restarted.
+"""
+import os,json,time,sqlite3,tempfile,fcntl,sys,datetime,stat
+from pathlib import Path
+CID="e905f3da0c2143b13f94efc08f46d0e3"
+DB=Path("/var/lib/apex-signup/accounts.sqlite3")
+STATE=Path("/var/lib/private/abutron-client-mt5-"+CID)
+ROOT=Path("/var/lib/abutron-fp9392-worker-reconnect-ro")
+def publish(status,**details):
+    record=dict(schema="abutron.fp9392.worker_readonly_reconnect.ro.v1",
+        checked_at_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        status=status,account_masked="••••9392",
+        orders_sent=0,trading_switches_modified=False,credential_exposed=False,
+        lifetime_history_certified=False,**details)
+    fd,tmp=tempfile.mkstemp(prefix=".reconnection-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600)
+            json.dump(record,f,sort_keys=True)
+            f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(tmp,ROOT/"latest.json")
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    print(json.dumps(dict(status=status,attempted=details.get("attempted",False))))
+def read_state():
+    with sqlite3.connect("file:"+str(DB)+"?mode=ro",uri=True,timeout=5) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        a=conn.execute("SELECT account_reference,broker,environment,broker_server,status,worker_binding FROM apex_mt5_connections WHERE id=?",(CID,)).fetchone()
+        b=conn.execute("SELECT desired_enabled,effective_enabled FROM apex_trade_controls WHERE connection_id=?",(CID,)).fetchone()
+    return a,b
+def policy(a,b,running,health,sealed):
+    if a is None:return "NOT_LINKED"
+    if a[:4]!=("<num>","FP Markets","LIVE","FPMarketsSC-Live"):return "IDENTITY_CHANGED"
+    if b!=(0,0):return "LIVE_SWITCHES_NOT_BOTH_OFF"
+    if a[4]=="DISCONNECTED":return "DELIBERATELY_DISCONNECTED"
+    if running:return "WORKER_RUNNING"
+    if a[4]!="ERROR" or a[5] is not None:return "RECONNECTION_NOT_ERROR_OR_BOUND"
+    if health.get("status")!="PROCESS_EXITED" or health.get("authenticated_native_proof_seen") is not True:return "WORKER_EXIT_NOT_ATTESTED"
+    if health.get("broker")!="FP Markets" or health.get("mode")!="LIVE" or health.get("server")!="FPMarketsSC-Live" or health.get("id")!=CID:return "WORKER_IDENTITY_INVALID"
+    if not sealed:return "SEALED_RESTART_CREDENTIAL_MISSING"
+    return "ELIGIBLE"
+def run():
+    if ROOT.is_symlink() or ROOT.stat().st_uid!=0 or ROOT.stat().st_mode & 0o077:
+        raise RuntimeError("OUTPUT_DIRECTORY_INVALID")
+    sys.path.insert(0,"/opt/apex-client-mt5")
+    import manager
+    a,b=read_state()
+    health={}
+    h=STATE/"worker-health.json"
+    if h.is_file() and not h.is_symlink():
+        health=json.loads(h.read_text())
+    state=policy(a,b,manager.service_active(CID),health,manager.sealed_available(CID))
+    if state!="ELIGIBLE":
+        publish("SKIP_"+state);return
+    now=time.time()
+    try: ledger=json.loads((ROOT/"attempt-ledger.json").read_text())
+    except (ValueError,OSError):ledger={}
+    attempts=[x for x in ledger.get("attempts",[]) if isinstance(x,(float,int)) and now-86400<x<=now]
+    if len(attempts)>=3 or (attempts and now-attempts[-1]<900):
+        publish("BOUNDED_RETRY_LIMIT_OR_COOLDOWN",attempts_last_24h=len(attempts))
+        return
+    # Atomic prelaunch receipt retains attempts even if the worker exits instantly.
+    attempts.append(now)
+    fd,tmp=tempfile.mkstemp(prefix=".attempt-",dir=ROOT)
+    try:
+        with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),0o600)
+            json.dump({"attempts":attempts},f);f.write("\n");f.flush();os.fsync(f.fileno())
+        os.replace(tmp,ROOT/"attempt-ledger.json")
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    a2,b2=read_state()
+    if policy(a2,b2,manager.service_active(CID),health,manager.sealed_available(CID))!="ELIGIBLE":
+        publish("SKIP_CONCURRENT_CHANGE",attempted=False);return
+    try:
+        manager.launch_worker(CID,"FP Markets","LIVE",manager.sealed_path(CID))
+        if not manager.service_active(CID):raise RuntimeError("WORKER_NOT_RUNNING_AFTER_LAUNCH")
+    except (OSError,RuntimeError,ValueError) as exc:
+        publish("START_FAILED_"+type(exc).__name__,attempted=True,attempts_last_24h=len(attempts))
+        raise
+    publish("READONLY_WORKER_RESTARTED_VERIFY_BROKER_HEARTBEAT",attempted=True,
+            attempts_last_24h=len(attempts))
+def selftest():
+    baseline=("<num>","FP Markets","LIVE","FPMarketsSC-Live","ERROR",None)
+    h={"status":"PROCESS_EXITED","authenticated_native_proof_seen":True,
+       "broker":"FP Markets","mode":"LIVE","server":"FPMarketsSC-Live","id":CID}
+    assert policy(baseline,(0,0),False,h,True)=="ELIGIBLE"
+    assert policy(baseline,(1,0),False,h,True)=="LIVE_SWITCHES_NOT_BOTH_OFF"
+    assert policy(baseline[:4]+("DISCONNECTED",None),(0,0),False,h,True)=="DELIBERATELY_DISCONNECTED"
+    assert policy(baseline,(0,0),True,h,True)=="WORKER_RUNNING"
+    assert policy(baseline,(0,0),False,h,False)=="SEALED_RESTART_CREDENTIAL_MISSING"
+    assert policy(baseline,(0,0),False,dict(h,status="STARTING"),True)=="WORKER_EXIT_NOT_ATTESTED"
+    print("FP9392_READONLY_WORKER_RECONNECT_SELFTEST_6_PASS")
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--selftest"]:selftest()
+    elif sys.argv[1:]:raise SystemExit("USAGE")
+    else:
+        ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with (ROOT/".lock").open("a+") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            run()

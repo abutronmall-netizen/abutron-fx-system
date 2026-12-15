@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# ABUTRON recovery host encrypted full source/state disaster-recovery snapshot.
+# No trade execution, no service restarts, no deletion of earlier archives.
+set -Eeuo pipefail
+umask 077
+test "$(id -u)" -eq 0
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+HOST="$(hostname)"
+REPO="rclone:abutron-v7-writer:ABUTRON-HOST-FULL-20261029"
+CONFIG="/etc/abutron/v7-offsite-rclone.conf"
+PASS="/etc/abutron/abutron-full-restic-recovery-20261029.password"
+RECOVERY="/var/backups/abutron-full-recovery"
+KEYRING="/var/lib/abutron-v7-windows-keyring"
+KEYFPR="<REDACTED>"
+RCLONE="/usr/local/sbin/abutron-rclone"
+STAGE="/run/abutron-full-backup-$STAMP"
+LOG="/var/log/abutron-full-backup-$STAMP.log"
+exec > >(tee -a "$LOG") 2>&1
+echo "FULL_BACKUP_STARTED stamp=$STAMP host=$HOST"
+exec 9>/run/lock/abutron-v7-offsite.lock
+flock -w 180 9 || { echo OFFSITE_LOCK_FAILED; exit 1; }
+test "$(stat -c '%a %U:%G' "$CONFIG")" = '600 root:root'
+test -x "$RCLONE" && test -x /usr/bin/restic
+test "$(gpg --batch --homedir "$KEYRING" --with-colons --list-secret-keys 2>/dev/null | grep -Ec '^(sec|ssb):' || true)" = "0"
+gpg --batch --homedir "$KEYRING" --with-colons --fingerprint --list-keys "$KEYFPR" 2>/dev/null | grep -Fq "$KEYFPR"
+test "$(df --output=avail -k / | tail -1)" -gt <num>
+install -d -o root -g root -m 0700 "$RECOVERY" "$STAGE" "$STAGE/databases"
+test ! -e "$PASS" || test "$(stat -c '%a %U:%G' "$PASS")" = '400 root:root'
+if test ! -e "$PASS"; then
+  openssl rand -base64 48 >"$PASS"
+  chmod 0400 "$PASS"
+  echo "ENCRYPTION_KEY_CREATED root_only=true"
+fi
+export RCLONE_CONFIG="$CONFIG"
+export RESTIC_PASSWORD_FILE="$PASS"
+restic_remote() { restic -r "$REPO" -o rclone.program="$RCLONE" "$@"; }
+# Place the password wrapped to the pre-registered Windows recovery PUBLIC key.
+WRAP="$RECOVERY/abutron-full-restic-key-$STAMP.gpg"
+gpg --batch --yes --no-tty --homedir "$KEYRING" --trust-model always --recipient "$KEYFPR" --encrypt --output "$WRAP" "$PASS"
+chmod 0600 "$WRAP"
+gpg --batch --homedir "$KEYRING" --list-only --list-packets "$WRAP" 2>&1 | grep -Fq 'keyid DBEA5A20BB519F9B'
+sha256sum "$WRAP" >"$WRAP.sha256"
+chmod 0600 "$WRAP.sha256"
+if ! restic_remote cat config >/dev/null 2>&1; then
+  echo "INITIALIZE_NEW_ENCRYPTED_OFFSITE_REPOSITORY"
+  restic_remote init
+fi
+for FILE in "$WRAP" "$WRAP.sha256"; do
+  NAME="$(basename "$FILE")"
+  "$RCLONE" copyto "$FILE" "abutron-v7-writer:ABUTRON-HOST-FULL-20261029/$NAME" --immutable --config "$CONFIG" --contimeout 20s --timeout 180s --retries 3 --low-level-retries 4 --drive-chunk-size 8M --log-level ERROR
+  EXPECTED="$(sha256sum "$FILE" | cut -d' ' -f1)"
+  ACTUAL="$("$RCLONE" cat "abutron-v7-writer:ABUTRON-HOST-FULL-20261029/$NAME" --config "$CONFIG" --contimeout 20s --timeout 180s --retries 3 --log-level ERROR | sha256sum | cut -d' ' -f1)"
+  test "$EXPECTED" = "$ACTUAL" || { echo "KEY_ESCROW_READBACK_FAILED"; exit 1; }
+done
+echo "OWNER_WINDOWS_KEY_ESCROW_OFFSITE_READBACK_PASS"
+# Consistent logical dumps of all current databases. Files exist only inside root-private tmpfs.
+runuser -u postgres -- pg_dumpall --globals-only >"$STAGE/databases/postgres-globals.sql"
+mapfile -t DBS < <(runuser -u postgres -- psql -Atqc "select datname from pg_database where datistemplate=false order by datname")
+for DB in "${DBS[@]}"; do
+  runuser -u postgres -- pg_dump --format=custom --no-owner --no-acl --dbname="$DB" >"$STAGE/databases/$DB.pgdump"
+  pg_restore --list "$STAGE/databases/$DB.pgdump" >/dev/null
+  echo "LOGICAL_DB_DUMP_VALID database=$DB"
+done
+{
+  echo "ABUTRON_FULL_RECOVERY_MANIFEST_V1"
+  echo "host=$HOST"
+  echo "timestamp_utc=$STAMP"
+  echo "database_count=${#DBS[@]}"
+  echo "source_scope=all_abutron_application_code_configs_services_runtime_vaults_and_databases"
+  echo "excluded=/home/dcagent/abutron-recovery/staging/gdrive-backups (existing separate Google Drive mirror; redundant)"
+  echo "excluded=/proc,/sys,/dev,/run-except-manifest,/tmp (transient filesystem)"
+  echo "purpose=private_disaster_recovery_only"
+  echo "live_trading_unchanged=true"
+} > "$STAGE/manifest.txt"
+find "$STAGE/databases" -type f -exec sha256sum {} \; >"$STAGE/db-file-sha256.txt"
+# No old backup pruning; immutable append-only snapshots.
+mapfile -d '' -t STATE_DIRS < <(find /var/lib -maxdepth 1 -type d \( -name '*abutron*' -o -name 'apex*' \) -print0)
+mapfile -d '' -t BACKUP_DIRS < <(find /var/backups -maxdepth 1 -type d \( -name 'abutron*' -o -name 'apex*' \) -print0)
+# DynamicUser private StateDirectory links are not traversed by -type d.
+# Include durable native tick/deal proofs; omit reconstructible Wine caches.
+SIDECAR_EVIDENCE=()
+for side_suffix in 6207 7593 9244; do
+  side_root="/var/lib/private/abutron-native-readonly-mt5-$side_suffix"
+  for required in "$side_root/worker-health.json" "$side_root/terminal/MQL5/Files" "$side_root/terminal/MQL5/logs" "$side_root/terminal/logs"; do
+    if [[ ! -e "$required" ]]; then
+      echo "REQUIRED_PRIVATE_NATIVE_EVIDENCE_MISSING $side_suffix" >&2
+      exit 9
+    fi
+    SIDECAR_EVIDENCE+=("$required")
+  done
+done
+SOURCES=("$STAGE" /etc /usr/local/sbin /usr/local/bin /opt /home/dcagent /root /var/www /var/lib/redis /var/log "${STATE_DIRS[@]}" "${BACKUP_DIRS[@]}" "${SIDECAR_EVIDENCE[@]}")
+echo "RESTIC_BACKUP_BEGIN source_count=${#SOURCES[@]} excludes=existing_gdrive_mirror"
+restic_remote backup --tag abutron-recovery --tag full-system-20261029 --host "$HOST" --exclude /home/dcagent/abutron-recovery/staging/gdrive-backups --exclude /home/dcagent/.cache --exclude /root/.cache --exclude '/home/dcagent/**/node_modules' --exclude '/home/dcagent/**/__pycache__' --exclude /var/log/journal --exclude "$LOG" "${SOURCES[@]}"
+echo "RESTIC_BACKUP_UPLOAD_PASS"
+restic_remote snapshots --latest 1
+restic_remote check
+echo "RESTIC_REPO_METADATA_CHECK_PASS"
+# Remote readback: verify an actual PostgreSQL archive can be retrieved as a valid archive.
+# Read the whole backup archive before checking it. pg_restore --list can close
+# a pipe early, generating SIGPIPE (141) for an otherwise valid Restic dump.
+REMOTE_READBACK="$STAGE/databases/abutron_v7_release_store.remote-readback.pgdump"
+restic_remote dump latest "$STAGE/databases/abutron_v7_release_store.pgdump" > "$REMOTE_READBACK"
+cmp "$STAGE/databases/abutron_v7_release_store.pgdump" "$REMOTE_READBACK"
+pg_restore --list "$REMOTE_READBACK" >/dev/null
+rm -f -- "$REMOTE_READBACK"
+echo "V7_DATABASE_REMOTE_DUMP_READBACK_PASS"
+echo "FULL_BACKUP_END_SUCCESS stamp=$STAMP host=$HOST"
+rm -rf -- "$STAGE"

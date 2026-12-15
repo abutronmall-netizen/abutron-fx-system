@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# ABUTRON MCP durable isolated jobs; no production trading modifications.
+set -euo pipefail
+umask 077
+BASE=/var/lib/abutron-mcp/jobs
+SELF=/usr/local/sbin/abutron-mcp-jobctl
+usage() {
+  echo 'Usage: abutron-mcp-jobctl start JOB_ID -- /absolute/program [args ...]'
+  echo '       abutron-mcp-jobctl status JOB_ID'
+  echo '       abutron-mcp-jobctl log JOB_ID [number_of_lines]'
+  echo '       abutron-mcp-jobctl list'
+  exit 2
+}
+valid_id() { [[ "$1" =~ ^[a-z][a-z0-9-]{2,39}$ ]]; }
+record() {
+  local dir="$1" state="$2" rc="" tmp
+  if [[ $# -ge 3 ]]; then rc="$3"; fi
+  tmp="$dir/.status.$$"
+  { printf 'STATE=%s\nUPDATED_UTC=%s\n' "$state" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ -z "$rc" ]] || printf 'EXIT_CODE=%s\n' "$rc"
+  } > "$tmp"
+  mv -f -- "$tmp" "$dir/status"
+}
+job_status() {
+  local id="$1" dir="$BASE/$1" state active
+  [[ -d "$dir" && ! -L "$dir" ]] || { echo "JOB_NOT_FOUND=$id"; return 1; }
+  echo "JOB_ID=$id"
+  cat -- "$dir/status"
+  state="$(sed -n 's/^STATE=//p' "$dir/status" | head -1)"
+  if [[ "$state" == QUEUED || "$state" == RUNNING ]]; then
+    active="$(systemctl show --value -p ActiveState "abutron-mcp-job-$id.service" 2>/dev/null || true)"
+    echo "SYSTEMD_STATE=$active"
+    if [[ "$active" != activating && "$active" != active && "$active" != deactivating ]]; then
+      echo 'WARNING=No active service; inspect journal before retrying this job ID'
+    fi
+  fi
+}
+if [[ $# -eq 0 ]]; then usage; fi
+cmd="$1"; shift
+case "$cmd" in
+  start)
+    [[ $# -ge 3 ]] || usage
+    id="$1"; shift; valid_id "$id" || usage
+    [[ "$1" == '--' ]] || usage; shift
+    [[ $# -ge 1 && "$1" == /* && -x "$1" ]] || { echo 'ERROR=first command must be an executable absolute path'; exit 2; }
+    mkdir -p -m 0700 "$BASE"
+    dir="$BASE/$id"
+    if ! mkdir -m 0700 -- "$dir" 2>/dev/null; then
+      echo "EXISTING_JOB_NO_REEXECUTION=$id"
+      job_status "$id"
+      exit 0
+    fi
+    record "$dir" QUEUED
+    if sudo -n /usr/bin/systemd-run --no-block --collect \
+      --unit="abutron-mcp-job-$id" \
+      --description="ABUTRON MCP durable isolated job $id" \
+      --property=User=abutronmcp \
+      --property=Group=abutronmcp \
+      --property=Type=exec \
+      --property=NoNewPrivileges=yes \
+      --property=ProtectSystem=strict \
+      --property=ProtectHome=yes \
+      --property=PrivateTmp=yes \
+      --property=PrivateDevices=yes \
+      --property=CapabilityBoundingSet= \
+      --property=RestrictSUIDSGID=yes \
+      --property=ReadWritePaths=/var/lib/abutron-mcp/jobs \
+      --property=MemoryMax=2G \
+      --property=TasksMax=64 \
+      --property=RuntimeMaxSec=1800 \
+      "$SELF" _worker "$id" -- "$@"; then
+      echo "JOB_ACCEPTED=$id"
+      echo "CHECK_STATUS=$SELF status $id"
+    else
+      record "$dir" LAUNCH_FAILED 1
+      echo "JOB_LAUNCH_FAILED=$id"
+      exit 1
+    fi
+    ;;
+  _worker)
+    [[ $# -ge 3 ]] || usage
+    id="$1"; shift; valid_id "$id" || usage
+    [[ "$1" == '--' ]] || usage; shift
+    dir="$BASE/$id"
+    [[ -d "$dir" && ! -L "$dir" ]] || exit 3
+    record "$dir" RUNNING
+    set +e
+    "$@" >"$dir/output.log" 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then record "$dir" SUCCEEDED 0
+    else record "$dir" FAILED "$rc"; fi
+    exit "$rc"
+    ;;
+  status)
+    [[ $# -eq 1 ]] || usage
+    valid_id "$1" || usage
+    job_status "$1"
+    ;;
+  log)
+    [[ $# -ge 1 && $# -le 2 ]] || usage
+    id="$1"; valid_id "$id" || usage
+    lines=60
+    if [[ $# -eq 2 ]]; then lines="$2"; fi
+    [[ "$lines" =~ ^[1-9][0-9]{0,2}$ ]] || usage
+    [[ -f "$BASE/$id/output.log" ]] || { echo "NO_LOG_YET=$id"; exit 0; }
+    tail -n "$lines" -- "$BASE/$id/output.log"
+    ;;
+  list)
+    [[ $# -eq 0 ]] || usage
+    [[ -d "$BASE" ]] || { echo 'NO_JOBS'; exit 0; }
+    for dir in "$BASE"/*; do
+      [[ -d "$dir" && ! -L "$dir" && -f "$dir/status" ]] || continue
+      id="$(basename "$dir")"
+      printf '%s %s\n' "$id" "$(sed -n 's/^STATE=//p' "$dir/status" | head -1)"
+    done
+    ;;
+  *) usage ;;
+esac

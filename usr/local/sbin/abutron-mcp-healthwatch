@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Recover only a sustained local Desktop Commander MCP failure; never restart on a remote control-plane error alone."""
+import json
+import os
+import sys
+import time
+import urllib.request
+import subprocess
+from pathlib import Path
+
+BASE = Path("/run/abutron-mcp-healthwatch")
+STATE = BASE / "state.json"
+LOCAL = "http://127.0.0.1:8080"
+FAIL_THRESHOLD = 3
+RESTART_COOLDOWN = 600
+
+def probe(path):
+    try:
+        with urllib.request.urlopen(LOCAL + path, timeout=2.0) as res:
+            status = res.status
+            payload = res.read(65536)
+        return status, payload
+    except Exception:
+        return 0, b""
+
+def snapshot():
+    health, _ = probe("/healthz")
+    mcp_code, mcp_body = probe("/health/mcp")
+    try:
+        data = json.loads(mcp_body)
+        mcp_ok = mcp_code == 200 and data.get("status") == "ok" and data.get("state") == "initialized"
+    except (ValueError, TypeError):
+        mcp_ok = False
+    control_code, control_body = probe("/health/control-plane")
+    try:
+        control = json.loads(control_body)
+        control_ok = control_code == 200 and control.get("status") == "ok"
+    except (ValueError, TypeError):
+        control_ok = False
+    return health == 200 and mcp_ok, control_ok, {"health_http": health, "mcp_http":mcp_code, "mcp_initialized":mcp_ok, "control_plane_ok":control_ok}
+
+def read_state():
+    try:
+        s = json.loads(STATE.read_text())
+        return {"failures":max(0,int(s.get("failures",0))),"last_restart":float(s.get("last_restart",0))}
+    except (OSError, ValueError, TypeError):
+        return {"failures":0,"last_restart":0.0}
+
+def save_state(state):
+    BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    tmp=STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state,sort_keys=True))
+    os.chmod(tmp,0o600)
+    os.replace(tmp,STATE)
+
+def main():
+    import fcntl
+    if "--probe" in sys.argv:
+        ok,control,detail=snapshot()
+        print("LOCAL_MCP="+("OK" if ok else "UNHEALTHY")+" CONTROL_PLANE="+("OK" if control else "DEGRADED")+" "+json.dumps(detail,sort_keys=True))
+        return 0 if ok else 1
+    BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    os.chmod(BASE,0o700)
+    with (BASE / "lock").open("a+") as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: return 0
+        now=time.time()
+        ok,control,detail=snapshot()
+        state=read_state()
+        if ok:
+            if state["failures"]:
+                print("RECOVERED_LOCAL_MCP failures="+str(state["failures"]),flush=True)
+            state["failures"]=0
+        else:
+            state["failures"]+=1
+            print("LOCAL_MCP_UNHEALTHY consecutive="+str(state["failures"])+" "+json.dumps(detail,sort_keys=True),flush=True)
+            if state["failures"]>=FAIL_THRESHOLD and (now-state["last_restart"])>=RESTART_COOLDOWN:
+                state["last_restart"]=now
+                save_state(state)
+                print("RECOVERY_RESTART_TUNNEL",flush=True)
+                r=subprocess.run(["/usr/bin/systemctl","restart","--no-block","abutron-mcp-tunnel.service"],capture_output=True,text=True,timeout=5)
+                if r.returncode:
+                    print("RECOVERY_RESTART_ERROR returncode="+str(r.returncode),flush=True)
+                    return 1
+                return 0
+        save_state(state)
+        return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

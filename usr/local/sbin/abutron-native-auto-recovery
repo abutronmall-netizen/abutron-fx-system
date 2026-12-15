@@ -1,0 +1,388 @@
+#!/usr/bin/python3
+"""ABUTRON broker-evidence auto-recovery: targeted existing services only.
+
+No OrderSend, account switches, lot sizing, risk changes, or invented receipts.
+Read current broker reports, retry source races, refresh only stale producers,
+and ask the existing account-scoped DEMO ACK service to renew its own ACK.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path("/var/lib/abutron-v4-broker-crm-supervisor-6207")
+STATUS = ROOT / "native-auto-recovery-status.json"
+LOCK = ROOT / ".native-auto-recovery.lock"
+CRM = Path("/var/lib/apex-signup/accounts.sqlite3")
+ACCOUNT_6207 = "d6fc2524ec373b8d1bc278a8be3ec635"
+
+REPORTS = {
+    "0512": (Path("/var/lib/abutron-fp-execution/reconciliation/latest.json"), 55),
+    "1636": (Path("/var/lib/abutron-fp-execution/1636/reconciliation/latest.json"), 55),
+    "2582": (Path("/var/lib/abutron-fp-execution/2582/reconciliation/latest.json"), 55),
+    "owner": (ROOT / "customer-wide-risk-evidence.json", 60),
+    "equity": (ROOT / "six-account-observed-equity.json", 105),
+    "ack_ledger": (ROOT / "two-broker-native-order-ack-audit.json", 100),
+    "supervisor": (ROOT / "evidence.json", 65),
+}
+
+# Fixed production units only. Never start a terminal, account manager,
+# order dispatcher, LIVE service, strategy, or any source-provisioning tool.
+REPAIR_UNITS = {
+    "0512": "fp-native-reconcile-readonly.service",
+    "1636": "fp-native-reconcile-readonly-1636.service",
+    "2582": "fp-native-reconcile-readonly-2582.service",
+    "owner": "abutron-customer-wide-risk-readonly.service",
+    "equity": "abutron-six-account-native-equity-observer.service",
+    "ack_ledger": "abutron-two-broker-native-ack-monitor-ro.service",
+    "supervisor": "abutron-v4-broker-crm-supervisor-6207.service",
+    "activation": "abutron-6207-native-activation-ack.service",
+}
+MAX_ACTIONS = 5
+TIME_BUDGET = 55.0
+ACTION_COOLDOWN = 45.0
+
+
+def read_json(path: Path, limit=4_000_000):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("SOURCE_MISSING_OR_SYMLINK")
+    st = path.stat()
+    if st.st_size < 2 or st.st_size > limit or st.st_mode & 0o022:
+        raise ValueError("SOURCE_SIZE_OR_PERMISSIONS")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) != st.st_size:
+        raise ValueError("SOURCE_CHANGED_DURING_READ")
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("SOURCE_NOT_JSON_OBJECT")
+    return value
+
+
+def broker_crm():
+    with sqlite3.connect("file:" + str(CRM) + "?mode=ro",
+                         uri=True, timeout=4) as db:
+        db.execute("PRAGMA query_only=ON")
+        a = db.execute(
+            "SELECT t.desired_enabled,t.effective_enabled,"
+            "f.revision,f.ack_revision,f.ack_expires_utc "
+            "FROM apex_trade_controls t "
+            "JOIN abutron_v4_6207_activation_revision f "
+            "ON f.connection_id=t.connection_id "
+            "WHERE t.connection_id=?", (ACCOUNT_6207,)).fetchone()
+        live = db.execute(
+            "SELECT substr(x.account_reference,-4),t.desired_enabled,"
+            "t.effective_enabled FROM apex_mt5_connections x "
+            "JOIN apex_trade_controls t ON t.connection_id=x.id "
+            "WHERE x.environment='LIVE'").fetchall()
+    if not a:
+        raise ValueError("6207_CRM_ROW_MISSING")
+    return {"requested_on": a[0] == 1, "effective_on": a[1] == 1,
+            "revision": a[2], "ack_revision": a[3],
+            "ack_expires": a[4],
+            "live": [{"suffix": x[0], "requested_on": x[1] == 1,
+                      "effective_on": x[2] == 1} for x in live]}
+
+
+def assess(reports, crm, now):
+    """Pure source assessment; separate valid exposure from historical audits."""
+    good = {}
+    reasons = {}
+    for key in REPORTS:
+        if key not in reports:
+            good[key] = False
+            reasons[key] = "SOURCE_UNAVAILABLE"
+            continue
+        report, age = reports[key]
+        if not -3 <= age <= REPORTS[key][1]:
+            good[key] = False
+            reasons[key] = "SOURCE_STALE"
+            continue
+        if key in ("0512", "1636", "2582"):
+            good[key] = bool(
+                report.get("status") == "RECONCILED_READONLY"
+                and report.get("native_broker_open_risk_verified") is True
+                and not report.get("blockers")
+                and isinstance(report.get("broker_open_positions"), int)
+                and report.get("broker_verified_ack_count")
+                    == (report.get("receipt_counts") or {}).get("ACK"))
+            if not good[key]:
+                reasons[key] = "NATIVE_RECEIPT_OR_POSITION_MISMATCH"
+        elif key == "owner":
+            good[key] = bool(
+                report.get("native_position_sets_verified") == 8
+                and report.get("linked_accounts") == 8
+                and report.get("unknown_connected_position_sets") == 0
+                and report.get("native_current_open_exposure_reconciled") is True)
+            if not good[key]:
+                reasons[key] = "OWNER_CURRENT_POSITION_SETS_INCOMPLETE"
+        elif key == "equity":
+            good[key] = bool(
+                report.get("all_customer_owners_sampled") is True
+                and report.get("current_open_exposure_reconciled") is True
+                and report.get("native_accounts_sampled") == 8)
+            if not good[key]:
+                reasons[key] = "OWNER_EQUITY_SAMPLES_INCOMPLETE"
+        elif key == "ack_ledger":
+            good[key] = bool(
+                report.get("all_existing_broker_native_order_receipts_reconciled") is True
+                and report.get("any_new_broker_order_unexpected_with_crm_off") is False)
+            if not good[key]:
+                reasons[key] = "INDEPENDENT_NATIVE_ACK_LEDGER_INCOMPLETE"
+        else:
+            checks = report.get("checks") or {}
+            good[key] = bool(
+                len(checks) == 23
+                and all(value is True for value in checks.values())
+                and report.get("state") == "READY_WAITING_PER_ORDER_NATIVE_CHECK")
+            if not good[key]:
+                reasons[key] = "6207_SUPERVISOR_NOT_READY"
+    expiry = crm.get("ack_expires")
+    desired = crm.get("requested_on") is True
+    effective = crm.get("effective_on") is True
+    live_off = all(x.get("effective_on") is False for x in crm.get("live", []))
+    good["live_off"] = live_off
+    good["activation"] = bool(
+        desired and effective
+        and type(expiry) is int and expiry > now + 8
+        and crm.get("revision") == crm.get("ack_revision"))
+    if not live_off:
+        reasons["live_off"] = "LIVE_ACCOUNT_EFFECTIVE_SWITCH_CHANGED"
+    if not good["activation"]:
+        reasons["activation"] = (
+            "6207_CRM_REQUESTS_OFF" if not desired or not effective
+            else "6207_ACTIVATION_ACK_NOT_CURRENT")
+    return good, reasons
+
+
+def snapshot():
+    result = {}
+    errors = {}
+    now = time.time()
+    for key, (path, limit) in REPORTS.items():
+        try:
+            value = read_json(path)
+            result[key] = (value, now - path.stat().st_mtime)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as err:
+            errors[key] = type(err).__name__
+    try:
+        crm = broker_crm()
+    except (sqlite3.Error, ValueError, OSError) as err:
+        crm = {"requested_on": False, "effective_on": False, "live": []}
+        errors["crm"] = type(err).__name__
+    good, reasons = assess(result, crm, now)
+    if "crm" in errors:
+        good["activation"] = False
+        good["live_off"] = False
+        reasons["activation"] = "CRM_UNAVAILABLE"
+        reasons["live_off"] = "CRM_UNAVAILABLE"
+    return {"good": good, "reasons": reasons, "errors": errors,
+            "crm": crm, "at": now}
+
+
+def previous_attempts():
+    try:
+        prior = read_json(STATUS, 120_000)
+        attempts = prior.get("last_attempt_by_unit") or {}
+        return {k: float(v) for k, v in attempts.items()
+                if k in REPAIR_UNITS.values() and isinstance(v, (int, float))}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {}
+
+
+def atomic_report(value):
+    if ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0:
+        raise ValueError("REPORT_DIRECTORY_UNTRUSTED")
+    fd, temp = tempfile.mkstemp(prefix=".native-auto-recovery-", dir=str(ROOT))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream, sort_keys=True, separators=(",", ":"))
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, STATUS)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def existing_service_start(key, attempts, actions, start):
+    unit = REPAIR_UNITS[key]
+    now = time.time()
+    if now - attempts.get(unit, 0) < ACTION_COOLDOWN:
+        return
+    if len(actions) >= MAX_ACTIONS or time.monotonic() - start > TIME_BUDGET - 12:
+        return
+    attempts[unit] = now
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", "start", unit],
+            capture_output=True, text=True, timeout=14, check=False)
+        ok = proc.returncode == 0
+        result = "STARTED" if ok else "START_FAILED"
+    except subprocess.TimeoutExpired:
+        result = "TIMED_OUT"
+    actions.append({"unit": unit, "result": result})
+
+
+def run_once():
+    start = time.monotonic()
+    initial = snapshot()
+    time.sleep(0.55)
+    recheck = snapshot()
+    actions = []
+    attempts = previous_attempts()
+    # Do not do anything to LIVE. It is only observed.
+    good = recheck["good"]
+    first_good = initial["good"]
+    if not good.get("live_off", False):
+        final = recheck
+    else:
+        # Require the same account to be bad on both reads; avoid reacting
+        # to one in-flight MT5 file replacement.
+        for suffix in ("0512", "1636", "2582"):
+            if not good.get(suffix) and not first_good.get(suffix):
+                existing_service_start(suffix, attempts, actions, start)
+        if actions:
+            time.sleep(.5)
+        interim = snapshot()
+        if (all(interim["good"].get(k) for k in ("0512", "1636", "2582"))
+                and not interim["good"].get("owner")):
+            existing_service_start("owner", attempts, actions, start)
+        interim = snapshot()
+        if (interim["good"].get("owner")
+                and not interim["good"].get("equity")):
+            existing_service_start("equity", attempts, actions, start)
+        if (all(interim["good"].get(k) for k in ("0512", "1636"))
+                and not interim["good"].get("ack_ledger")):
+            existing_service_start("ack_ledger", attempts, actions, start)
+        interim = snapshot()
+        if (interim["good"].get("owner") and interim["good"].get("equity")
+                and interim["good"].get("ack_ledger")
+                and not interim["good"].get("supervisor")):
+            existing_service_start("supervisor", attempts, actions, start)
+        interim = snapshot()
+        # Native ACK service itself checks account-specific CRM and broker
+        # evidence. Do not set CRM ON or mint an ACK in this controller.
+        if (interim["crm"].get("requested_on") is True
+                and interim["crm"].get("effective_on") is True
+                and all(interim["good"].get(k) for k in
+                        ("0512", "1636", "2582", "owner", "equity", "ack_ledger"))
+                and not interim["good"].get("activation")):
+            existing_service_start("activation", attempts, actions, start)
+        final = snapshot()
+    failures = [k for k, v in final["good"].items() if not v]
+    try:
+        prior = read_json(STATUS, 120_000)
+        if prior.get("unresolved") == failures and failures:
+            consecutive = min(9999, int(prior.get("consecutive_incomplete", 0)) + 1)
+        else:
+            consecutive = 1 if failures else 0
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        consecutive = 1 if failures else 0
+    status = ("HEALTHY" if not failures else
+              "ATTENTION_REQUIRED" if consecutive >= 3 else "RECOVERY_INCOMPLETE")
+    report = {
+        "schema": "abutron.native_auto_recovery.v1",
+        "checked_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "state": status, "unresolved": failures,
+        "consecutive_incomplete": consecutive,
+        "operator_attention_required": bool(consecutive >= 3),
+        "reasons": final["reasons"], "source_errors": final["errors"],
+        "source_checks": final["good"], "actions": actions,
+        "last_attempt_by_unit": attempts,
+        "elapsed_ms": round((time.monotonic()-start)*1000),
+        "production_ea_modified": False, "order_dispatch_called": False,
+        "crm_switch_modified": False, "live_switch_modified": False,
+        "native_receipts_synthesized": False,
+        "historical_daystart_peak_reconstructed": False,
+    }
+    atomic_report(report)
+    print(json.dumps({
+        "state": status, "unresolved": failures, "actions": actions,
+        "elapsed_ms": report["elapsed_ms"]
+    }, separators=(",", ":")))
+    return 0
+
+
+def selftest():
+    healthy = {
+        "status": "RECONCILED_READONLY", "native_broker_open_risk_verified": True,
+        "blockers": [], "broker_open_positions": 2,
+        "broker_verified_ack_count": 5, "receipt_counts": {"ACK": 5},
+    }
+    good_owner = {"native_position_sets_verified": 8, "linked_accounts": 8,
+                  "unknown_connected_position_sets": 0,
+                  "native_current_open_exposure_reconciled": True}
+    equity = {"all_customer_owners_sampled": True, "native_accounts_sampled": 8,
+              "current_open_exposure_reconciled": True}
+    ack = {"all_existing_broker_native_order_receipts_reconciled": True,
+           "any_new_broker_order_unexpected_with_crm_off": False}
+    sup = {"checks": {str(i): True for i in range(23)},
+           "state": "READY_WAITING_PER_ORDER_NATIVE_CHECK"}
+    reports = {
+        "0512": (healthy, 1), "1636": (healthy, 1), "2582": (healthy, 1),
+        "owner": (good_owner, 1), "equity": (equity, 1),
+        "ack_ledger": (ack, 1), "supervisor": (sup, 1),
+    }
+    now = time.time()
+    crm = {"requested_on": True, "effective_on": True,
+           "revision": 517, "ack_revision": 517,
+           "ack_expires": int(now)+50,
+           "live": [{"suffix": "9392", "effective_on": False}]}
+    good, _ = assess(reports, crm, now)
+    assert all(good.values()), good
+    test = dict(reports)
+    test["1636"] = (dict(healthy, status="BLOCKED"), 1)
+    good, _ = assess(test, crm, now)
+    assert not good["1636"] and good["0512"] and good["owner"]
+    test = dict(reports)
+    test["owner"] = (dict(good_owner, native_position_sets_verified=7), 1)
+    good, _ = assess(test, crm, now)
+    assert not good["owner"]
+    badcrm = dict(crm, live=[{"suffix": "9392", "effective_on": True}])
+    good, _ = assess(reports, badcrm, now)
+    assert not good["live_off"]
+    badcrm = dict(crm, ack_expires=int(now)-1)
+    good, _ = assess(reports, badcrm, now)
+    assert not good["activation"]
+    assert len(set(REPAIR_UNITS.values())) == 8
+    assert all(k.endswith(".service") for k in REPAIR_UNITS.values())
+    assert "abutron-apex-native-orders.service" not in REPAIR_UNITS.values()
+    print("AUTONOMOUS_RECOVERY_SELFTEST_PASS: healthy, stale, owner, live, ACK")
+    return 0
+
+
+def main():
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    if len(sys.argv) != 1:
+        raise ValueError("UNSUPPORTED_ARGUMENT")
+    fd = os.open(str(LOCK), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("RECOVERY_ALREADY_RUNNING")
+            return 0
+        return run_once()
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        # Never print credentials, source rows, user names or account secrets.
+        print("NATIVE_AUTO_RECOVERY_ERROR:" + type(error).__name__, file=sys.stderr)
+        sys.exit(1)
